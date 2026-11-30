@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <functional>
 #include <map>
 #include <new>
@@ -66,6 +67,7 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
@@ -109,8 +111,10 @@
 #include "duckdb/parser/statement/set_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include <duckdb.h>
 
 #include "db_schema.h"
@@ -118,8 +122,9 @@
 #include "ut.h"
 
 /** Read the native byte count before it is rounded for display by SQL. */
-uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection connection) {
-  const auto *native = reinterpret_cast<duckdb::Connection *>(connection);
+uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection conn) {
+  const duckdb::Connection *native =
+      reinterpret_cast<duckdb::Connection *>(conn);
 
   return (duckdb::DBConfig::GetConfig(*native->context).options.maximum_memory);
 }
@@ -138,6 +143,17 @@ query_connection_key_t query_connection_key(duckdb_connection conn) {
       *reinterpret_cast<duckdb::Connection *>(conn);
 
   return (query_context_key(*connection.context));
+}
+
+/** Find the snapshot and token of the query on the binding connection. */
+const query_snapshot_t *query_memtable_bind_snapshot(duckdb_bind_info info,
+                                                     uint64_t &token) {
+  /* The pinned DuckDB C wrapper passes CTableInternalBindInfo as the handle. */
+  auto &bind = *reinterpret_cast<duckdb::CTableInternalBindInfo *>(info);
+  const query_ranges_t *ranges = nullptr;
+
+  return (query_registry::instance().find_by_connection(
+      query_context_key(bind.context), token, ranges));
 }
 
 /** Bind data of the memtable scan. Within a query the snapshot is fixed, so two
@@ -186,11 +202,11 @@ void query_wrap_memtable_bind(duckdb_table_function function) {
 class query_exec_diagnostics final : private ut_noncopyable {
  public:
   /** Bind diagnostics to this connection and the caller's time-series names. */
-  query_exec_diagnostics(duckdb_connection connection,
+  query_exec_diagnostics(duckdb_connection conn,
                          const std::set<std::string> &tables)
-      : m_context(*reinterpret_cast<duckdb::Connection *>(connection)->context),
-        m_tables(tables),
-        m_catalog(duckdb::ClientData::Get(m_context)
+      : m_context(reinterpret_cast<duckdb::Connection *>(conn)->context.get()),
+        m_tables(&tables),
+        m_catalog(duckdb::ClientData::Get(*m_context)
                       .default_database.GetIdentifierName()),
         m_previous(m_current) {
     m_current = this;
@@ -216,12 +232,12 @@ class query_exec_diagnostics final : private ut_noncopyable {
   static void missing(duckdb::ClientContext &context,
                       const duckdb::ReplacementScanInput &input) {
     query_exec_diagnostics *diagnostics = m_current;
-    if (diagnostics == nullptr || &diagnostics->m_context != &context) {
+    if (diagnostics == nullptr || diagnostics->m_context != &context) {
       return;
     }
 
     const std::string name = duckdb::StringUtil::Lower(input.table_name);
-    if (diagnostics->m_tables.count(name) == 0) {
+    if (diagnostics->m_tables->count(name) == 0) {
       return;
     }
 
@@ -262,10 +278,10 @@ class query_exec_diagnostics final : private ut_noncopyable {
   static thread_local query_exec_diagnostics *m_current;
 
   /** Connection whose native lookup is being observed. */
-  duckdb::ClientContext &m_context;
+  duckdb::ClientContext *const m_context;
 
   /** Published time-series names for this call. */
-  const std::set<std::string> &m_tables;
+  const std::set<std::string> *const m_tables;
 
   /** PulseTen catalog, retained across USE. */
   const std::string m_catalog;
@@ -345,7 +361,7 @@ static duckdb::unique_ptr<duckdb::TableRef> query_replace_table(
     range = r->second;
   }
 
-  const std::string sql = query_build_scan_sql(token, name, it->second, range);
+  const std::string sql = query_build_scan_sql(name, it->second, range);
 
   duckdb::Parser parser = duckdb::Parser::GetBuiltinParser();
   parser.ParseQuery(sql);
@@ -386,6 +402,15 @@ static bool query_time_series_name(const duckdb::QualifiedName &qualified,
   const std::string &raw = qualified.Name().GetIdentifierName();
 
   return (schema_normalize_table_name(raw.data(), raw.size(), name).ok());
+}
+
+/** Check for a table function that binds SQL text or a table name given as a
+string, such as query('SELECT ...') or query_table('t'). */
+static bool query_binds_sql_text(const duckdb::QualifiedName &name) {
+  const std::string function =
+      duckdb::StringUtil::Lower(name.Name().GetIdentifierName());
+
+  return (function == "query" || function == "query_table");
 }
 
 /** Validate a table reference against the supported query sources. */
@@ -491,9 +516,8 @@ static void query_visit_pivot_children(
   return;
 }
 
-/** Validate query nodes and collect source table names, subqueries included. */
-static db_status_t query_analyze_node(duckdb::QueryNode &node,
-                                      std::set<std::string> &tables) {
+/** Validate every query node, including unused CTE definitions. */
+static db_status_t query_validate_node(duckdb::QueryNode &node) {
   db_status_t status = query_validate_read_only_node(node);
   if (!status.ok()) {
     return (status);
@@ -508,7 +532,7 @@ static db_status_t query_analyze_node(duckdb::QueryNode &node,
     if (child->GetExpressionClass() == duckdb::ExpressionClass::SUBQUERY) {
       duckdb::SubqueryExpression &sub =
           child->Cast<duckdb::SubqueryExpression>();
-      status = query_analyze_node(*sub.Subquery()->node, tables);
+      status = query_validate_node(*sub.Subquery()->node);
       if (!status.ok()) {
         return;
       }
@@ -539,13 +563,6 @@ static db_status_t query_analyze_node(duckdb::QueryNode &node,
         }
 
         status = query_validate_table_ref(ref);
-        if (status.ok() && ref.type == duckdb::TableReferenceType::BASE_TABLE) {
-          std::string name;
-          if (query_time_series_name(
-                  ref.Cast<duckdb::BaseTableRef>().GetQualifiedName(), name)) {
-            tables.insert(name);
-          }
-        }
       });
 
   return (status);
@@ -557,20 +574,29 @@ class query_range_collector final : private ut_noncopyable {
   /** Use these values for the parameters of the SELECT.
   @param[in]  params  values that outlive the collector */
   explicit query_range_collector(const query_params_t &params)
-      : m_params(params) {}
+      : m_params(&params) {}
 
   /** Walk one validated SELECT and publish its table bounds. */
-  void collect(duckdb::QueryNode &node, query_ranges_t &ranges);
+  void collect(duckdb::QueryNode &node, query_ranges_t &ranges,
+               std::vector<std::string> &tables);
 
  private:
-  /** Record the ranges directly implied by SELECT predicates. */
-  void collect_select_ranges(duckdb::QueryNode &node);
+  /** A CTE definition sees only the bindings preceding its own name. A
+  recursive term has a binding with no definition for its working table. */
+  struct cte_binding {
+    duckdb::Identifier name;
+    duckdb::QueryNode *definition;
+    const cte_binding *parent;
+  };
 
-  /** Visit a query and its nested table references. */
-  void collect_ranges(duckdb::QueryNode &node);
+  void visit_node(duckdb::QueryNode &node, const cte_binding *scope);
+  void visit_table(duckdb::TableRef &ref, const cte_binding *scope);
+  void visit_expression(duckdb::ParsedExpression &expr,
+                        const cte_binding *scope);
+  std::set<const duckdb::QueryNode *> m_visited_definitions;
 
   /** Values of the parameters. */
-  const query_params_t &m_params;
+  const query_params_t *const m_params;
 
   /** Every table name reference. */
   std::vector<const duckdb::BaseTableRef *> m_table_refs;
@@ -585,9 +611,9 @@ class query_sql_validator final : private ut_noncopyable {
   /** Use the connection's search path and the fixed time-series names. */
   query_sql_validator(duckdb_connection conn,
                       const std::set<std::string> &tables)
-      : m_context(*reinterpret_cast<duckdb::Connection *>(conn)->context),
-        m_tables(tables),
-        m_catalog(duckdb::ClientData::Get(m_context)
+      : m_context(reinterpret_cast<duckdb::Connection *>(conn)->context.get()),
+        m_tables(&tables),
+        m_catalog(duckdb::ClientData::Get(*m_context)
                       .default_database.GetIdentifierName()) {}
 
   /** Validate a statement before DuckDB binds or executes it. */
@@ -617,10 +643,10 @@ class query_sql_validator final : private ut_noncopyable {
   db_status_t alter(duckdb::AlterInfo &info);
 
   /** Connection owned by the SQL call. */
-  duckdb::ClientContext &m_context;
+  duckdb::ClientContext *const m_context;
 
   /** Published time-series names; namespace changes keep this set stable. */
-  const std::set<std::string> &m_tables;
+  const std::set<std::string> *const m_tables;
 
   /** Original database, retained across USE and search-path changes. */
   const std::string m_catalog;
@@ -641,7 +667,7 @@ db_status_t query_sql_validator::target(const duckdb::QualifiedName &name,
   const std::string object = duckdb::StringUtil::Lower(
       (name.Name().empty() ? name.Schema() : name.Name()).GetIdentifierName());
   const duckdb::CatalogSearchPath &path =
-      *duckdb::ClientData::Get(m_context).catalog_search_path;
+      *duckdb::ClientData::Get(*m_context).catalog_search_path;
   const duckdb::Identifier &catalog =
       name.Catalog().empty() ? path.GetDefault().GetCatalog() : name.Catalog();
   const bool catalog_alias = name.Catalog().empty() &&
@@ -666,7 +692,7 @@ db_status_t query_sql_validator::target(const duckdb::QualifiedName &name,
        (name.Catalog().empty() &&
         duckdb::StringUtil::CIEquals(schema_name.GetIdentifierName(),
                                      m_catalog))) &&
-      m_tables.count(object) != 0) {
+      m_tables->count(object) != 0) {
     return (db_status_t(DB_INVALID_ARGUMENT,
                         "time-series table is reserved: " + object));
   }
@@ -726,6 +752,21 @@ db_status_t query_sql_validator::node(duckdb::QueryNode &query) {
         if (ref.type == duckdb::TableReferenceType::BASE_TABLE) {
           err = target(ref.Cast<duckdb::BaseTableRef>().GetQualifiedName(),
                        false);
+        } else if (ref.type == duckdb::TableReferenceType::TABLE_FUNCTION) {
+          const auto &function =
+              ref.Cast<duckdb::TableFunctionRef>()
+                  .function->Cast<duckdb::FunctionExpression>();
+          const duckdb::QualifiedName &name = function.GetQualifiedName();
+
+          /* Their SQL text is bound after this check, so it cannot be
+          validated. */
+          if (query_binds_sql_text(name)) {
+            err = db_status_t(
+                DB_INVALID_ARGUMENT,
+                "query() and query_table() are not supported by exec");
+          } else {
+            err = target(name, false);
+          }
         } else if (ref.type == duckdb::TableReferenceType::SUBQUERY) {
           err = node(*ref.Cast<duckdb::SubqueryRef>().subquery->node);
         }
@@ -935,7 +976,7 @@ db_status_t query_sql_validator::validate(duckdb::SQLStatement &statement) {
     case StatementType::EXECUTE_STATEMENT: {
       duckdb::identifier_map_t<
           duckdb::shared_ptr<duckdb::PreparedStatementData>> &prepared =
-          duckdb::ClientData::Get(m_context).prepared_statements;
+          duckdb::ClientData::Get(*m_context).prepared_statements;
       const auto found =
           prepared.find(statement.Cast<duckdb::ExecuteStatement>().name);
       if (found != prepared.end() && found->second->unbound_statement) {
@@ -1022,10 +1063,14 @@ db_status_t query_sql_validator::validate(duckdb::SQLStatement &statement) {
   }
 }
 
+/** Parsed statements: one syntax tree each. */
+typedef duckdb::vector<duckdb::unique_ptr<duckdb::SQLStatement>>
+    query_syntax_trees_t;
+
 /** Open the C API handle of parsed statements: one syntax tree each.
 @param[in]  handle  handle from duckdb_extract_statements() */
-static duckdb::vector<duckdb::unique_ptr<duckdb::SQLStatement>> &
-query_syntax_trees(duckdb_extracted_statements handle) {
+static query_syntax_trees_t &query_syntax_trees(
+    duckdb_extracted_statements handle) {
   return (
       reinterpret_cast<duckdb::ExtractStatementsWrapper *>(handle)->statements);
 }
@@ -1254,7 +1299,7 @@ db_status_t query_command::init(duckdb_database database,
     return (pt_duckdb_error(message));
   }
 
-  const auto &trees = query_syntax_trees(m_statements);
+  const query_syntax_trees_t &trees = query_syntax_trees(m_statements);
 
   if (!m_params.empty() && (count != 1 || !query_accepts_params(*trees[0]))) {
     return (db_status_t(DB_INVALID_ARGUMENT,
@@ -1294,7 +1339,7 @@ db_status_t query_command::init(duckdb_database database,
 
 /** Validate and execute each parsed statement using the same connection. */
 db_status_t query_command::execute(const std::set<std::string> &tables) {
-  auto &trees = query_syntax_trees(m_statements);
+  query_syntax_trees_t &trees = query_syntax_trees(m_statements);
 
   const idx_t count = trees.size();
 
@@ -1414,13 +1459,11 @@ db_status_t query_statement::analyze(query_ranges_t &ranges,
                                    ->Cast<duckdb::SelectStatement>()
                                    .node;
 
-  std::set<std::string> names;
-  if (const db_status_t err = query_analyze_node(select, names); !err.ok()) {
+  if (const db_status_t err = query_validate_node(select); !err.ok()) {
     return (err);
   }
 
-  query_range_collector(m_params).collect(select, ranges);
-  tables.assign(names.begin(), names.end());
+  query_range_collector(m_params).collect(select, ranges, tables);
 
   return (DB_SUCCESS);
 }
@@ -1514,19 +1557,19 @@ static bool query_is_time_column(const duckdb::ParsedExpression &expr,
 literal, TIMESTAMP '...', DATE '...' or a TIMESTAMP parameter.
 @return false if the expression is not such a constant */
 static bool query_parse_time_constant(const duckdb::ParsedExpression &expr,
-                                      const query_params_t &params,
+                                      const query_params_t *params,
                                       int64_t &us) {
   if (expr.GetExpressionClass() == duckdb::ExpressionClass::PARAMETER) {
     const std::string &name = expr.Cast<duckdb::ParameterExpression>()
                                   .Identifier()
                                   .GetIdentifierName();
     const size_t n = std::strtoul(name.c_str(), nullptr, 10);
-    if (n < 1 || n > params.size() || params[n - 1].m_value.m_is_null ||
-        params[n - 1].m_data_type != data_type_t::TIMESTAMP) {
+    if (n < 1 || n > params->size() || (*params)[n - 1].m_value.m_is_null ||
+        (*params)[n - 1].m_data_type != data_type_t::TIMESTAMP) {
       return (false);
     }
 
-    us = params[n - 1].m_value.m_integer;
+    us = (*params)[n - 1].m_value.m_integer;
 
     return (true);
   }
@@ -1601,7 +1644,6 @@ static void query_narrow_range(query_range_t &range, duckdb::ExpressionType op,
       range.m_end_time_us = std::min(range.m_end_time_us, c);
 
       return;
-
     case duckdb::ExpressionType::COMPARE_GREATERTHAN:
       if (c == INT64_MAX) {
         range.m_start_time_us = INT64_MAX;
@@ -1613,12 +1655,10 @@ static void query_narrow_range(query_range_t &range, duckdb::ExpressionType op,
       range.m_start_time_us = std::max(range.m_start_time_us, c + 1);
 
       return;
-
     case duckdb::ExpressionType::COMPARE_GREATERTHANOREQUALTO:
       range.m_start_time_us = std::max(range.m_start_time_us, c);
 
       return;
-
     case duckdb::ExpressionType::COMPARE_LESSTHAN:
       if (c == INT64_MIN) {
         range.m_start_time_us = INT64_MAX;
@@ -1630,12 +1670,10 @@ static void query_narrow_range(query_range_t &range, duckdb::ExpressionType op,
       range.m_end_time_us = std::min(range.m_end_time_us, c - 1);
 
       return;
-
     case duckdb::ExpressionType::COMPARE_LESSTHANOREQUALTO:
       range.m_end_time_us = std::min(range.m_end_time_us, c);
 
       return;
-
     default:
       return;
   }
@@ -1649,16 +1687,12 @@ static duckdb::ExpressionType query_flip_comparison(duckdb::ExpressionType op) {
   switch (op) {
     case duckdb::ExpressionType::COMPARE_GREATERTHAN:
       return (duckdb::ExpressionType::COMPARE_LESSTHAN);
-
     case duckdb::ExpressionType::COMPARE_GREATERTHANOREQUALTO:
       return (duckdb::ExpressionType::COMPARE_LESSTHANOREQUALTO);
-
     case duckdb::ExpressionType::COMPARE_LESSTHAN:
       return (duckdb::ExpressionType::COMPARE_GREATERTHAN);
-
     case duckdb::ExpressionType::COMPARE_LESSTHANOREQUALTO:
       return (duckdb::ExpressionType::COMPARE_GREATERTHANOREQUALTO);
-
     default:
       return (op);
   }
@@ -1672,7 +1706,7 @@ wider than needed.
 static void query_apply_time_filter(const duckdb::ParsedExpression &expr,
                                     const std::string &name,
                                     const std::string &alias,
-                                    const query_params_t &params,
+                                    const query_params_t *params,
                                     query_range_t &range) {
   int64_t c = 0;
   int64_t c2 = 0;
@@ -1732,111 +1766,134 @@ static void query_apply_time_filter(const duckdb::ParsedExpression &expr,
   return;
 }
 
-/** Find the ranges of the SELECTs a query node is made of: the node itself,
-the branches of set operations and recursive CTEs, and its CTEs. SELECTs
-inside table references and expressions are reached by the caller's walk. */
-void query_range_collector::collect_select_ranges(duckdb::QueryNode &node) {
-  switch (node.type) {
-    case duckdb::QueryNodeType::SELECT_NODE: {
-      duckdb::SelectNode &select = node.Cast<duckdb::SelectNode>();
-      duckdb::TableRef *from = select.from_table.get();
-
-      /* Column aliases can rename the real time column, or name an
-      unrelated column "time". Sampling must also see the whole input
-      before WHERE is applied. Leave those references unbounded. */
-      if (from != nullptr &&
-          from->type == duckdb::TableReferenceType::BASE_TABLE &&
-          from->Cast<duckdb::BaseTableRef>().column_name_alias.empty() &&
-          !select.sample && !from->sample) {
-        const std::string &name = from->Cast<duckdb::BaseTableRef>()
-                                      .GetQualifiedName()
-                                      .Name()
-                                      .GetIdentifierName();
-        query_range_t range;
-
-        if (select.where_clause) {
-          query_apply_time_filter(*select.where_clause, name,
-                                  from->alias.GetIdentifierName(), m_params,
-                                  range);
-        }
-
-        m_table_ranges[from] = range;
-      }
-
-      break;
-    }
-
-    case duckdb::QueryNodeType::SET_OPERATION_NODE: {
-      duckdb::SetOperationNode &setop = node.Cast<duckdb::SetOperationNode>();
-
-      for (size_t i = 0; i < setop.children.size(); ++i) {
-        collect_select_ranges(*setop.children[i]);
-      }
-
-      break;
-    }
-
-    case duckdb::QueryNodeType::RECURSIVE_CTE_NODE: {
-      duckdb::RecursiveCTENode &cte = node.Cast<duckdb::RecursiveCTENode>();
-
-      collect_select_ranges(*cte.left);
-      collect_select_ranges(*cte.right);
-      break;
-    }
-
-    default:
-      break;
+/** Visit scalar subqueries in the scope of their enclosing expression. */
+void query_range_collector::visit_expression(duckdb::ParsedExpression &expr,
+                                             const cte_binding *scope) {
+  if (expr.GetExpressionClass() == duckdb::ExpressionClass::SUBQUERY) {
+    visit_node(*expr.Cast<duckdb::SubqueryExpression>().Subquery()->node,
+               scope);
   }
-
-  for (duckdb::pair<duckdb::Identifier,
-                    duckdb::unique_ptr<duckdb::CommonTableExpressionInfo>> &kv :
-       node.cte_map.map) {
-    if (kv.second->query_node) {
-      collect_select_ranges(*kv.second->query_node);
-    }
+  for (auto &child : expr.ChildrenMutable()) {
+    visit_expression(*child, scope);
   }
-
-  return;
 }
 
-/** Walk a query node, subqueries included, recording every table reference
-and the ranges of the SELECTs. */
-void query_range_collector::collect_ranges(duckdb::QueryNode &node) {
-  collect_select_ranges(node);
-
-  std::function<void(duckdb::unique_ptr<duckdb::ParsedExpression> &)> expr;
-
-  expr = [&](duckdb::unique_ptr<duckdb::ParsedExpression> &child) {
-    if (child->GetExpressionClass() == duckdb::ExpressionClass::SUBQUERY) {
-      duckdb::SubqueryExpression &sub =
-          child->Cast<duckdb::SubqueryExpression>();
-      collect_ranges(*sub.Subquery()->node);
-    }
-
-    duckdb::ParsedExpressionIterator::EnumerateChildren(*child, expr);
+void query_range_collector::visit_table(duckdb::TableRef &ref,
+                                        const cte_binding *scope) {
+  auto expression = [&](duckdb::unique_ptr<duckdb::ParsedExpression> &expr) {
+    visit_expression(*expr, scope);
   };
-
-  duckdb::ParsedExpressionIterator::EnumerateQueryNodeChildren(
-      node, expr, [&](duckdb::TableRef &ref) {
-        query_visit_pivot_children(ref, expr);
-
-        if (ref.type == duckdb::TableReferenceType::BASE_TABLE) {
-          m_table_refs.push_back(&ref.Cast<duckdb::BaseTableRef>());
-        } else if (ref.type == duckdb::TableReferenceType::SUBQUERY) {
-          collect_select_ranges(
-              *ref.Cast<duckdb::SubqueryRef>().subquery->node);
+  switch (ref.type) {
+    case duckdb::TableReferenceType::BASE_TABLE: {
+      auto &base = ref.Cast<duckdb::BaseTableRef>();
+      const auto &name = base.GetQualifiedName();
+      if (name.Catalog().empty() && name.Schema().empty()) {
+        for (auto *cte = scope; cte != nullptr; cte = cte->parent) {
+          if (cte->name == name.Name()) {
+            if (cte->definition &&
+                m_visited_definitions.insert(cte->definition).second) {
+              visit_node(*cte->definition, cte->parent);
+            }
+            return;
+          }
         }
-      });
+      }
+      m_table_refs.push_back(&base);
+      break;
+    }
+    case duckdb::TableReferenceType::SUBQUERY:
+      visit_node(*ref.Cast<duckdb::SubqueryRef>().subquery->node, scope);
+      break;
+    case duckdb::TableReferenceType::JOIN: {
+      auto &join = ref.Cast<duckdb::JoinRef>();
+      visit_table(*join.left, scope);
+      visit_table(*join.right, scope);
+      if (join.condition) {
+        expression(join.condition);
+      }
+      break;
+    }
+    case duckdb::TableReferenceType::PIVOT: {
+      auto &pivot = ref.Cast<duckdb::PivotRef>();
+      visit_table(*pivot.source, scope);
+      for (auto &aggregate : pivot.aggregates) {
+        expression(aggregate);
+      }
+      query_visit_pivot_children(ref, expression);
+      break;
+    }
+    default:
+      duckdb::ParsedExpressionIterator::EnumerateTableRefChildren(ref,
+                                                                  expression);
+  }
+}
 
-  return;
+/** Follow referenced CTEs at their definition site, as DuckDB binds them. */
+void query_range_collector::visit_node(duckdb::QueryNode &node,
+                                       const cte_binding *scope) {
+  std::deque<cte_binding> bindings;
+  for (auto &cte : node.cte_map.map) {
+    bindings.push_back({cte.first, cte.second->query_node.get(), scope});
+    scope = &bindings.back();
+  }
+
+  auto expression = [&](duckdb::unique_ptr<duckdb::ParsedExpression> &expr) {
+    if (expr) {
+      visit_expression(*expr, scope);
+    }
+  };
+  duckdb::ParsedExpressionIterator::EnumerateQueryNodeModifiers(node,
+                                                                expression);
+  switch (node.type) {
+    case duckdb::QueryNodeType::SELECT_NODE: {
+      auto &select = node.Cast<duckdb::SelectNode>();
+      for (auto &expr : select.select_list) {
+        expression(expr);
+      }
+      for (auto &expr : select.groups.group_expressions) {
+        expression(expr);
+      }
+      expression(select.where_clause);
+      expression(select.having);
+      expression(select.qualify);
+      if (select.from_table) {
+        auto &from = *select.from_table;
+        visit_table(from, scope);
+        if (from.type == duckdb::TableReferenceType::BASE_TABLE &&
+            from.Cast<duckdb::BaseTableRef>().column_name_alias.empty() &&
+            !select.sample && !from.sample && select.where_clause) {
+          const auto &name =
+              from.Cast<duckdb::BaseTableRef>().GetQualifiedName().Name();
+          query_apply_time_filter(
+              *select.where_clause, name.GetIdentifierName(),
+              from.alias.GetIdentifierName(), m_params, m_table_ranges[&from]);
+        }
+      }
+      break;
+    }
+    case duckdb::QueryNodeType::SET_OPERATION_NODE:
+      for (auto &child : node.Cast<duckdb::SetOperationNode>().children) {
+        visit_node(*child, scope);
+      }
+      break;
+    case duckdb::QueryNodeType::RECURSIVE_CTE_NODE: {
+      auto &cte = node.Cast<duckdb::RecursiveCTENode>();
+      visit_node(*cte.left, scope);
+      cte_binding recursive{cte.ctename, nullptr, scope};
+      visit_node(*cte.right, &recursive);
+      break;
+    }
+    default:
+      ut_a(false);
+  }
 }
 
 /** Work out table bounds from a SELECT that passed the read checks. */
 void query_range_collector::collect(duckdb::QueryNode &node,
-                                    query_ranges_t &ranges) {
-  m_table_refs.clear();
-  m_table_ranges.clear();
-  collect_ranges(node);
+                                    query_ranges_t &ranges,
+                                    std::vector<std::string> &tables) {
+  visit_node(node, nullptr);
+  std::set<std::string> names;
 
   /* A table gets the smallest range covering every reference to its name;
   one reference without a range leaves the table unbounded. */
@@ -1851,6 +1908,7 @@ void query_range_collector::collect(duckdb::QueryNode &node,
       continue;
     }
 
+    names.insert(name);
     std::map<const duckdb::TableRef *, query_range_t>::const_iterator b =
         m_table_ranges.find(ref);
 
@@ -1878,6 +1936,7 @@ void query_range_collector::collect(duckdb::QueryNode &node,
     }
   }
 
+  tables.assign(names.begin(), names.end());
   for (query_ranges_t::iterator it = found.begin(); it != found.end(); ++it) {
     const bool all = it->second.m_start_time_us == INT64_MIN &&
                      it->second.m_end_time_us == INT64_MAX;

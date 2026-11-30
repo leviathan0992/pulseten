@@ -25,7 +25,7 @@
 #include "db.h"
 #include "ingest.h"
 #include "query.h"
-#include "store.h"
+#include "storage.h"
 #include "test_fixture.h"
 #include "test_point.h"
 #include "test_util.h"
@@ -127,8 +127,8 @@ static inline int64_t query_int(db &database, const std::string &sql) {
 
 /** Run SQL on the storage's database, returning one integer column.
 @return true on success */
-static inline bool store_ints(store &st, const std::string &sql,
-                              std::vector<int64_t> &values) {
+static inline bool storage_ints(storage &st, const std::string &sql,
+                                std::vector<int64_t> &values) {
   duckdb_connection conn = nullptr;
 
   if (duckdb_connect(st.database(), &conn) != DuckDBSuccess) {

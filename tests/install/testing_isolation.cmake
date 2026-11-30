@@ -10,11 +10,11 @@ execute_process(COMMAND "${PULSETEN_NM}" -g "${PULSETEN_NORMAL_LIBRARY}"
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "Cannot inspect normal library: ${normal_error}")
 endif()
-if(normal_symbols MATCHES "(db|db_tables|db_directory|store|storage|wal)_test_access|ut_debug")
+if(normal_symbols MATCHES "(db|db_directory|storage|wal)_test_access|ut_debug")
   message(FATAL_ERROR "Test access leaked into the normal library")
 endif()
 file(STRINGS "${PULSETEN_NORMAL_LIBRARY}" fault_strings
-  REGEX "directory[.]drop[.]begin|db[.]after_snapshot_pin|db[.]before_wal|wal[.]sync|store[.]append|injected (flush|rollback) failure")
+  REGEX "directory[.]drop[.]begin|db[.]after_snapshot_pin|db[.](before|after)_snapshot_transaction|db[.]before_wal|wal[.]sync|storage[.]append|injected (flush|rollback) failure")
 if(fault_strings)
   message(FATAL_ERROR "Fault injection leaked into the normal library")
 endif()

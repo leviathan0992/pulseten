@@ -265,7 +265,8 @@ pulseten_status_t pulseten_open(const char *dir,
 
 /** Remove the closed database currently at dir, including data, WAL and
 owned spill files. Close all handles first. Unknown entries and symbolic or
-hard links are rejected before deletion. Missing and empty directories are
+hard links are rejected before deletion, except for the two names of an
+interrupted WAL publication in this directory. Missing and empty directories are
 successful cleanup.
 
 Drop removes and syncs the main file before removing its WAL and other files.
@@ -314,9 +315,9 @@ Existing managed names and SQL tables are rejected without changing
 their settings, including names inferred by an unflushed first write. Lock
 waits use m_write_lock_timeout_ms. Uncertain commit/rollback fences the
 database.
-@param[in] db open database; must not be NULL
-@param[in] name table name, NUL-terminated; must not be NULL
-@param[in] options declaration settings, or NULL for defaults
+@param[in]  db       open database; must not be NULL
+@param[in]  name     table name, NUL-terminated; must not be NULL
+@param[in]  options  declaration settings, or NULL for defaults
 @retval PULSETEN_INVALID_ARGUMENT existing name or invalid settings
 @retval PULSETEN_OUTCOME_UNKNOWN declaration may or may not be durable; reopen
 */
@@ -336,8 +337,8 @@ data. Even a failed deletion can have completed that flush. Old WAL records
 cannot revive a deleted table. Requests waiting across its deletion return
 INVALID_ARGUMENT rather than modifying the replacement; retry by name only if
 intended. Uncertain commit/rollback fences the database until it is reopened.
-@param[in] db open database; must not be NULL
-@param[in] name managed table name, NUL-terminated; must not be NULL
+@param[in]  db    open database; must not be NULL
+@param[in]  name  managed table name, NUL-terminated; must not be NULL
 @retval PULSETEN_INVALID_ARGUMENT invalid, unknown, SQL or changed table
 @retval PULSETEN_LOCK_TIMEOUT the table is still in use; nothing deleted
 @retval PULSETEN_OUT_OF_MEMORY flush or deletion ran out of memory
@@ -360,9 +361,9 @@ Open default. Queries hold table locks until their results are destroyed;
 this table lock wait uses m_write_lock_timeout_ms. Later queries use the new
 policy. Extending retention can reveal rows still on disk; physically deleted
 rows cannot be restored.
-@param[in] db open database; must not be NULL
-@param[in] name table name, NUL-terminated; must not be NULL
-@param[in] options replacement settings, or NULL to inherit
+@param[in]  db       open database; must not be NULL
+@param[in]  name     table name, NUL-terminated; must not be NULL
+@param[in]  options  replacement settings, or NULL to inherit
 @retval PULSETEN_INVALID_ARGUMENT unknown table or invalid settings
 @retval PULSETEN_LOCK_TIMEOUT table lock wait expired
 @retval PULSETEN_OUTCOME_UNKNOWN commit or rollback outcome is uncertain;
@@ -470,10 +471,10 @@ those results to close. A queued schema writer also blocks later table readers
 and writers. When m_write_lock_timeout_ms is nonzero, it bounds each table or
 namespace lock wait of the write; a timeout rejects the batch before logging,
 so it is safe to retry.
-@param[in]  db        database
+@param[in]  db          database
 @param[in]  table_name  table name, NUL-terminated
-@param[in]  points    the points
-@param[in]  n_points  number of points, 1 to PULSETEN_MAX_POINTS
+@param[in]  points      the points
+@param[in]  n_points    number of points, 1 to PULSETEN_MAX_POINTS
 @retval PULSETEN_OK the batch is logged and visible
 @retval PULSETEN_INVALID_ARGUMENT rejected; nothing written
 @retval PULSETEN_SCHEMA_CONFLICT rejected; nothing written
@@ -588,8 +589,8 @@ budget, and fails with PULSETEN_OUT_OF_MEMORY if DuckDB already holds more than
 the new budget; FORCE CHECKPOINT can wait for writers and delay new
 transactions. Use pulseten_exec_with_params() for interruptible calls.
 Use pulseten_query() to read time-series data, including unflushed writes.
-@param[in] db database
-@param[in] sql SQL text, NUL-terminated
+@param[in]  db   database
+@param[in]  sql  SQL text, NUL-terminated
 @return PULSETEN_OK, PULSETEN_INVALID_ARGUMENT for NULL arguments or a
   protected object operation, PULSETEN_FENCED after a database failure, or a
   classified DuckDB error */
@@ -681,15 +682,15 @@ typedef struct pulseten_cancel_t pulseten_cancel_t;
 /** As pulseten_exec(), with values for the parameters of one SELECT, INSERT,
 UPDATE, DELETE or MERGE, allowing cancellation while waiting or executing.
 Cancellation does not undo statements already committed.
-@param[in] db database
-@param[in] sql SQL text, NUL-terminated; a single statement unless param_count
-is 0
-@param[in] params values of $1, $2, ... in order; may be NULL when param_count
-is 0
-@param[in] param_count number of values; each parameter needs one, also if it
-occurs several times
-@param[in] cancel optional cancellation handle, alive until this call returns;
-may be NULL
+@param[in]  db           database
+@param[in]  sql          SQL text, NUL-terminated; a single statement unless
+                         param_count is 0
+@param[in]  params       values of $1, $2, ... in order; may be NULL when
+                         param_count is 0
+@param[in]  param_count  number of values; each parameter needs one, also if it
+                         occurs several times
+@param[in]  cancel       optional cancellation handle, alive until this call
+                         returns; may be NULL
 @return as pulseten_exec(), PULSETEN_INTERRUPTED when cancelled,
 PULSETEN_INVALID_ARGUMENT if the values do not match the parameters or a value
 is invalid, or PULSETEN_LIMIT_EXCEEDED for a string that is too long */
@@ -716,14 +717,15 @@ void pulseten_cancel_destroy(pulseten_cancel_t *cancel);
 allowing cancellation during opening, including table lock waits. Use
 pulseten_result_interrupt() after opening succeeds. Compare "time" with a
 TIMESTAMP value, or the query reads every partition.
-@param[in] db database
-@param[in] sql a single SELECT, NUL-terminated
-@param[in] params values of $1, $2, ... in order, copied before this call
-returns; may be NULL when param_count is 0
-@param[in] param_count as pulseten_exec_with_params()
-@param[in] cancel handle kept alive until this call returns; NULL disables
-cancellation; a handle may be used by only one query at a time
-@param[out] out result, or NULL on failure
+@param[in]   db           database
+@param[in]   sql          a single SELECT, NUL-terminated
+@param[in]   params       values of $1, $2, ... in order, copied before this
+                          call returns; may be NULL when param_count is 0
+@param[in]   param_count  as pulseten_exec_with_params()
+@param[in]   cancel       handle kept alive until this call returns; NULL
+                          disables cancellation; a handle may be used by only
+                          one query at a time
+@param[out]  out          result, or NULL on failure
 @return as pulseten_query(), PULSETEN_INTERRUPTED when cancelled,
 PULSETEN_INVALID_ARGUMENT if the values do not match the parameters or a value
 is invalid, or PULSETEN_LIMIT_EXCEEDED for a string that is too long */
@@ -799,7 +801,7 @@ int pulseten_result_is_null(pulseten_result_t *result, uint32_t col,
 int pulseten_result_bool(pulseten_result_t *result, uint32_t col, uint32_t row);
 
 /** Read a BIGINT value, or a TIMESTAMP in microseconds since 1970-01-01
-00:00:00 UTC.
+00:00:00 UTC. Infinite temporal results use INT64_MAX and -INT64_MAX.
 @param[in]  result  result
 @param[in]  col     a BIGINT or TIMESTAMP column
 @param[in]  row     row of the current chunk
@@ -847,11 +849,11 @@ pulseten_status_t pulseten_explain(pulseten_db_t *db, const char *sql,
                                    char **plan);
 
 /** As pulseten_explain(), with values for the parameters of the SELECT.
-@param[in] db database
-@param[in] sql a single SELECT, NUL-terminated
-@param[in] params as pulseten_query_with_params()
-@param[in] param_count as pulseten_query_with_params()
-@param[out] plan as pulseten_explain()
+@param[in]   db           database
+@param[in]   sql          a single SELECT, NUL-terminated
+@param[in]   params       as pulseten_query_with_params()
+@param[in]   param_count  as pulseten_query_with_params()
+@param[out]  plan         as pulseten_explain()
 @return as pulseten_explain() and pulseten_query_with_params() */
 pulseten_status_t pulseten_explain_with_params(pulseten_db_t *db,
                                                const char *sql,

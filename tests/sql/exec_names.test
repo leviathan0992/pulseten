@@ -11,8 +11,8 @@
 #   reopen                 flush, close and reopen the database
 #
 # Lines run in order against one database. Before the first line the
-# database holds time-series table k with one row, id = 1; the PulseTen
-# database is attached as catalog "data". COPY ... TO targets a directory
+# database holds time-series table k with one row, id = 1. The PulseTen
+# catalog name comes from _pt_.duckdb. COPY ... TO targets a directory
 # that does not exist, so a missed rejection fails instead of writing a file.
 
 setup	CREATE TABLE ordinary (id BIGINT); CREATE VIEW ordinary_view AS SELECT * FROM ordinary
@@ -28,10 +28,10 @@ reject	ALTER VIEW ordinary_view RENAME TO k	time-series table is reserved
 reject	COPY k FROM '/nonexistent/pulseten/k.csv'	time-series table is reserved
 reject	BEGIN; CREATE TABLE rolled_back (id BIGINT); CREATE TABLE k (id BIGINT); COMMIT	time-series table is reserved
 
-# The catalog name, alone or with a schema, still names the main schema.
-reject	CREATE TABLE data.k (id BIGINT)	time-series table is reserved
-reject	CREATE TABLE data.main.k (id BIGINT)	time-series table is reserved
-reject	DROP TABLE data.main._pt_state	internal object is reserved
+# The filename-derived catalog name uses the reserved internal prefix.
+reject	CREATE TABLE _pt_.k (id BIGINT)	internal object is reserved: _pt_
+reject	CREATE TABLE _pt_.main.k (id BIGINT)	internal object is reserved: _pt_
+reject	DROP TABLE _pt_.main._pt_state	internal object is reserved: _pt_
 
 # Internal objects cannot be named, read or depended on.
 reject	CREATE TABLE _Pt_extra (id BIGINT)	internal object is reserved
@@ -59,6 +59,24 @@ reject	CREATE TABLE bad_pivot AS PIVOT ordinary ON id IN (SELECT flushed_seq FRO
 error	SELECT NULL::bad_enum
 error	SELECT * FROM bad_pivot
 
+# The internal memtable scan is not a table function exec may call.
+reject	SELECT * FROM _pt_memtable_scan('k')	internal object is reserved
+reject	SELECT * FROM main._pt_memtable_scan('k')	internal object is reserved
+reject	WITH s AS (SELECT * FROM _pt_memtable_scan('k')) SELECT * FROM s	internal object is reserved
+reject	CREATE VIEW bad_scan AS SELECT * FROM _pt_memtable_scan('k')	internal object is reserved
+
+# SQL text given to query() or query_table() is bound after validation.
+reject	SELECT * FROM query_table('_pt_state')	query() and query_table() are not supported by exec
+reject	SELECT * FROM query('SELECT * FROM _pt_tables')	query() and query_table() are not supported by exec
+reject	SELECT * FROM QuErY_tAbLe(['ordinary'])	query() and query_table() are not supported by exec
+reject	SELECT * FROM system.main.query_table('_pt_state')	query() and query_table() are not supported by exec
+reject	CREATE VIEW bad_query AS SELECT * FROM query('SELECT 1')	query() and query_table() are not supported by exec
+reject	CREATE MACRO bad_query_macro(s) AS TABLE SELECT * FROM query(s)	query() and query_table() are not supported by exec
+reject	WITH q AS (SELECT * FROM query('SELECT 1')) INSERT INTO ordinary SELECT * FROM q	query() and query_table() are not supported by exec
+# Other table functions still work.
+accept	CREATE TABLE range_copy AS SELECT * FROM range(3)
+value	SELECT count(*) FROM range_copy	3
+
 # Ordinary type definitions and enum queries, including generated pivots, work.
 accept	CREATE TYPE literal_enum AS ENUM ('a', 'b'); CREATE TYPE id_alias AS BIGINT
 accept	CREATE TABLE enum_source (id BIGINT); INSERT INTO enum_source VALUES (1), (2)
@@ -71,24 +89,24 @@ value	SELECT "1" + "2" FROM good_dynamic_pivot	2
 
 # The main schema and the PulseTen database stay in place.
 reject	DROP SCHEMA main CASCADE	main schema is managed by PulseTen
-reject	DETACH data	cannot detach the PulseTen database
+reject	DETACH _pt_	cannot detach the PulseTen database
 reject	ATTACH OR REPLACE ':memory:' AS aux	database replacement is not supported by exec
 reject	ALTER DATABASE aux SET ALIAS TO aux2	database alteration is not supported by exec
-reject	COPY FROM DATABASE aux TO data (SCHEMA)	cannot copy a database into PulseTen storage
-reject	COPY FROM DATABASE aux TO data (DATA)	cannot copy a database into PulseTen storage
+reject	COPY FROM DATABASE aux TO _pt_ (SCHEMA)	cannot copy a database into PulseTen storage
+reject	COPY FROM DATABASE aux TO _pt_ (DATA)	cannot copy a database into PulseTen storage
 # Without a flag, DuckDB parses this as PRAGMA copy_database.
-reject	COPY FROM DATABASE aux TO data	cannot copy a database into PulseTen storage
-reject	PRAGMA copy_database('aux', 'data')	cannot copy a database into PulseTen storage
-reject	COPY FROM DATABASE aux TO DaTa (SCHEMA)	cannot copy a database into PulseTen storage
-reject	PRAGMA CoPy_DaTaBaSe('aux', 'DaTa')	cannot copy a database into PulseTen storage
-reject	USE aux; PRAGMA copy_database('aux', 'data')	cannot copy a database into PulseTen storage
-reject	PRAGMA copy_database('aux', 'da' || 'ta')	string literal arguments
-reject	PRAGMA copy_database('aux' || '', 'data')	string literal arguments
-reject	PRAGMA copy_database('aux', CAST('data' AS VARCHAR))	string literal arguments
+reject	COPY FROM DATABASE aux TO _pt_	cannot copy a database into PulseTen storage
+reject	PRAGMA copy_database('aux', '_pt_')	cannot copy a database into PulseTen storage
+reject	COPY FROM DATABASE aux TO _PT_ (SCHEMA)	cannot copy a database into PulseTen storage
+reject	PRAGMA CoPy_DaTaBaSe('aux', '_PT_')	cannot copy a database into PulseTen storage
+reject	USE aux; PRAGMA copy_database('aux', '_pt_')	cannot copy a database into PulseTen storage
+reject	PRAGMA copy_database('aux', '_pt' || '_')	string literal arguments
+reject	PRAGMA copy_database('aux' || '', '_pt_')	string literal arguments
+reject	PRAGMA copy_database('aux', CAST('_pt_' AS VARCHAR))	string literal arguments
 reject	PRAGMA copy_database('aux', NULL)	string literal arguments
 reject	PRAGMA copy_database('aux', 1)	string literal arguments
 reject	PRAGMA copy_database('aux')	string literal arguments
-reject	PRAGMA copy_database(from_database = 'aux', to_database = 'data')	string literal arguments
+reject	PRAGMA copy_database(from_database = 'aux', to_database = '_pt_')	string literal arguments
 
 # Import must be rejected before attempting to read any SQL files.
 reject	IMPORT DATABASE '/nonexistent/pulseten/import'	database import is not supported by exec
@@ -113,7 +131,11 @@ accept	PREPARE add_row AS INSERT INTO ordinary VALUES (?); EXECUTE add_row(3)
 accept	WITH k AS (SELECT 4 AS id) INSERT INTO ordinary SELECT * FROM k
 accept	CREATE SEQUENCE k; DROP SEQUENCE k; PREPARE k AS SELECT 1; EXECUTE k; DEALLOCATE k
 accept	USE aux; CREATE TABLE k (id BIGINT)
-reject	USE aux; CREATE TABLE data.k (id BIGINT)	time-series table is reserved
+reject	USE aux; CREATE TABLE _pt_.k (id BIGINT)	internal object is reserved: _pt_
+accept	ATTACH ':memory:' AS data; CREATE TABLE data.main.k (id BIGINT); INSERT INTO data.main.k VALUES (9)
+value	SELECT id FROM data.main.k	9
+value	SELECT id FROM main.k	1
+accept	DETACH data
 
 # Whole-database copies into other catalogs and read-only pragmas still work.
 accept	CREATE TABLE aux.copy_sample (id BIGINT); INSERT INTO aux.copy_sample VALUES (7)

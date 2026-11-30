@@ -32,11 +32,11 @@
 #include "db_schema.h"
 #include "ingest.h"
 #include "pt_duckdb.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_fixture.h"
 #include "test_point.h"
-#include "test_store.h"
+#include "test_storage.h"
 #include "test_util.h"
 #include "ut.h"
 
@@ -96,9 +96,9 @@ static void test_scan_registration() {
   CHECK(!status.message().empty());
 
   test_dir_t dir;
-  test_dir_t store_dir;
-  store *st = nullptr;
-  status = store::open(dir.m_path, STORE_DEFAULT_PARTITION_HOURS, &st);
+  test_dir_t storage_dir;
+  storage *st = nullptr;
+  status = storage::open(dir.m_path, STORAGE_DEFAULT_PARTITION_HOURS, &st);
 
   const db_status_t err = status;
   CHECK(err.ok());
@@ -113,10 +113,10 @@ static void test_scan_registration() {
   CHECK(status.message().empty());
 
   int64_t value = 0;
-  CHECK(test_store_query_int(*st, "SELECT 42", value).ok());
+  CHECK(test_storage_query_int(*st, "SELECT 42", value).ok());
   CHECK(value == 42);
 
-  store::destroy(st);
+  storage::destroy(st);
 
   return;
 }
@@ -179,9 +179,9 @@ static void unexpected_scan(duckdb_function_info, duckdb_data_chunk) {
 /** Preserve callback error categories through prepare and repeated fetches. */
 static void test_callback_errors(bool fail_bind) {
   test_dir_t dir;
-  test_dir_t store_dir;
-  store *st = nullptr;
-  CHECK(store::open(dir.m_path, STORE_DEFAULT_PARTITION_HOURS, &st).ok());
+  test_dir_t storage_dir;
+  storage *st = nullptr;
+  CHECK(storage::open(dir.m_path, STORAGE_DEFAULT_PARTITION_HOURS, &st).ok());
 
   callback_failure_t failure;
   failure.m_connection = st->connection();
@@ -229,8 +229,6 @@ static void test_callback_errors(bool fail_bind) {
         std::string::npos);
 
   query_cursor::destroy(cursor);
-  CHECK(query_registry::instance().find_by_token(
-            failure.m_token.load(std::memory_order_acquire)) == nullptr);
   CHECK(session.rollback().ok());
 
   /* Failed callbacks must not poison the next query on this connection. */
@@ -251,7 +249,7 @@ static void test_callback_errors(bool fail_bind) {
   query_cursor::destroy(cursor);
   CHECK(session.rollback().ok());
 
-  store::destroy(st);
+  storage::destroy(st);
 }
 
 /** Consecutive fetches replace both values and NULLs in the output rows. */
@@ -429,10 +427,10 @@ static void test_filter_pushdown() {
   const std::string plan = explain(*database, sql);
 
   const std::string day1 =
-      store_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US));
+      storage_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US));
 
   const std::string day2 =
-      store_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US + TEST_DAY_US));
+      storage_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US + TEST_DAY_US));
 
   CHECK(plan.find(day1) == std::string::npos);
   CHECK(plan.find(day2) != std::string::npos);
@@ -468,7 +466,7 @@ static void test_filter_pushdown() {
 @param[in]  d  day offset from TEST_BASE_TIME_US for stored table id 1
 @return the partition name of day d after TEST_BASE_TIME_US, table 1 */
 static std::string day_name(int d) {
-  return (store_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US) + d * 24));
+  return (storage_partition_name(1, ut_utc_hour(TEST_BASE_TIME_US) + d * 24));
 }
 
 /** Pruning by time conditions never changes the rows a query returns. */
@@ -577,9 +575,9 @@ static void test_partition_pruning() {
 
 /** Lock candidates include sources hidden in CTEs, joins and subqueries. */
 static void test_table_sources() {
-  test_dir_t store_dir;
-  store *st = nullptr;
-  CHECK(store::open(store_dir.m_path, 24, &st).ok());
+  test_dir_t storage_dir;
+  storage *st = nullptr;
+  CHECK(storage::open(storage_dir.m_path, 24, &st).ok());
 
   const char *queries[] = {
       ("WITH recent AS (SELECT * FROM CPU) "
@@ -606,7 +604,34 @@ static void test_table_sources() {
     CHECK(std::find(names.begin(), names.end(), "memory") != names.end());
   }
 
-  store::destroy(st);
+  struct source_case {
+    const char *sql;
+    std::vector<std::string> tables;
+  };
+  const source_case scopes[] = {
+      {"WITH CPU AS (SELECT 7) SELECT * FROM cpu", {}},
+      {"WITH cpu AS (SELECT * FROM main.cpu) SELECT * FROM cpu", {"cpu"}},
+      {"WITH cpu AS (SELECT * FROM cpu) SELECT * FROM cpu", {"cpu"}},
+      {"WITH unused AS (SELECT * FROM cpu) SELECT 7", {}},
+      {"WITH cpu AS (SELECT * FROM memory), other AS (SELECT * FROM cpu) "
+       "SELECT (SELECT COUNT(*) FROM other)",
+       {"memory"}},
+      {"SELECT * FROM (WITH cpu AS (SELECT 7) SELECT * FROM cpu) s "
+       "UNION ALL SELECT v FROM cpu",
+       {"cpu"}},
+      {"WITH RECURSIVE cpu(n) AS (SELECT 1 UNION ALL "
+       "SELECT n+1 FROM cpu WHERE n<3) SELECT * FROM cpu",
+       {}}};
+  for (const auto &item : scopes) {
+    query_ranges_t ranges;
+    std::vector<std::string> names;
+    query_statement statement;
+    REQUIRE(statement.parse(st->connection(), item.sql).ok());
+    REQUIRE(statement.analyze(ranges, names).ok());
+    CHECK(names == item.tables);
+  }
+
+  storage::destroy(st);
 
   return;
 }
@@ -647,9 +672,9 @@ TEST_BASE_TIME_US. */
 
 /** TIMESTAMP parameters bound the time range; other values leave it open. */
 static void test_param_ranges() {
-  test_dir_t store_dir;
-  store *st = nullptr;
-  CHECK(store::open(store_dir.m_path, 24, &st).ok());
+  test_dir_t storage_dir;
+  storage *st = nullptr;
+  CHECK(storage::open(storage_dir.m_path, 24, &st).ok());
 
   duckdb_connection connection = st->connection();
   query_range_t r;
@@ -679,16 +704,16 @@ static void test_param_ranges() {
                     {param}));
   }
 
-  store::destroy(st);
+  storage::destroy(st);
 
   return;
 }
 
 /** The time ranges extracted from statements, and the partitions they keep. */
 static void test_time_ranges() {
-  test_dir_t store_dir;
-  store *st = nullptr;
-  CHECK(store::open(store_dir.m_path, 24, &st).ok());
+  test_dir_t storage_dir;
+  storage *st = nullptr;
+  CHECK(storage::open(storage_dir.m_path, 24, &st).ok());
 
   duckdb_connection connection = st->connection();
   query_range_t r;
@@ -795,7 +820,7 @@ static void test_time_ranges() {
   table.m_schema.m_columns.push_back(time_col);
 
   for (int d = 0; d < 5; ++d) {
-    store_partition_t p;
+    storage_partition_t p;
     p.m_start_hour = ut_utc_hour(TEST_BASE_TIME_US) + d * 24;
     p.m_table_name = day_name(d);
     p.m_column_count = 1;
@@ -805,7 +830,7 @@ static void test_time_ranges() {
   r.m_start_time_us = TEST_TIME_US(1, 23);
   r.m_end_time_us = TEST_TIME_US(3, 0);
 
-  std::string sql = query_build_scan_sql(1, "cpu", table, r);
+  std::string sql = query_build_scan_sql("cpu", table, r);
   CHECK(sql.find(day_name(0)) == std::string::npos);
   CHECK(sql.find(day_name(1)) != std::string::npos);
   CHECK(sql.find(day_name(2)) != std::string::npos);
@@ -814,7 +839,7 @@ static void test_time_ranges() {
 
   /* Retention prunes physical branches before SQL planning. */
   table.m_cutoff_us = TEST_TIME_US(2, 12);
-  sql = query_build_scan_sql(1, "cpu", table, r);
+  sql = query_build_scan_sql("cpu", table, r);
   CHECK(sql.find(day_name(1)) == std::string::npos);
   CHECK(sql.find(day_name(2)) != std::string::npos);
   CHECK(sql.find(day_name(3)) != std::string::npos);
@@ -823,14 +848,14 @@ static void test_time_ranges() {
   CHECK(sql.find("WHERE c0 >=", sql.find("WHERE c0 >=") + 1) ==
         std::string::npos);
   table.m_cutoff_us = TEST_TIME_US(2, 0);
-  sql = query_build_scan_sql(1, "cpu", table, r);
+  sql = query_build_scan_sql("cpu", table, r);
   CHECK(sql.find("WHERE c0 >=") == std::string::npos);
   table.m_cutoff_us = TEST_TIME_US(2, 12);
 
   memtable::snapshot_t pinned;
   table.m_memtable_snapshot = &pinned;
   r.m_end_time_us = table.m_cutoff_us - 1;
-  sql = query_build_scan_sql(1, "cpu", table, r);
+  sql = query_build_scan_sql("cpu", table, r);
   CHECK(sql.find("FROM") == std::string::npos);
   CHECK(sql.find("LIMIT 0") != std::string::npos);
   table.m_memtable_snapshot = nullptr;
@@ -839,11 +864,11 @@ static void test_time_ranges() {
   /* Nothing overlaps and nothing is in the memtable: typed and empty. */
   r.m_start_time_us = TEST_TIME_US(10, 0);
   r.m_end_time_us = INT64_MAX;
-  sql = query_build_scan_sql(1, "cpu", table, r);
+  sql = query_build_scan_sql("cpu", table, r);
   CHECK(sql.find("_pt_") == std::string::npos);
   CHECK(sql.find("LIMIT 0") != std::string::npos);
 
-  store::destroy(st);
+  storage::destroy(st);
 
   return;
 }
@@ -880,19 +905,19 @@ static void test_partition_span() {
 
   db_close(database);
 
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, STORE_DEFAULT_PARTITION_HOURS, &st).ok());
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, STORAGE_DEFAULT_PARTITION_HOURS, &st).ok());
 
-  const store_catalog_t &state = st->catalog();
+  const storage_catalog_t &state = st->catalog();
   CHECK(state.m_partition_duration_hours == 720);
-  const auto &partitions = state.m_tables.at("cpu").m_partitions;
+  const auto &partitions = state.m_time_series_tables.at("cpu").m_partitions;
   CHECK(partitions.size() == expected);
 
   for (const auto &partition : partitions) {
     CHECK(partition.second.m_start_hour % 720 == 0);
   }
 
-  store::destroy(st);
+  storage::destroy(st);
 
   /* An existing directory keeps its duration. */
   db::options_t options = *deferred_flush_options();
@@ -903,13 +928,14 @@ static void test_partition_span() {
 
   db_close(database);
   REQUIRE(
-      store::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
+      storage::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
 
-  const store_catalog_t &reopened = st->catalog();
+  const storage_catalog_t &reopened = st->catalog();
   CHECK(reopened.m_partition_duration_hours == 720 &&
-        reopened.m_tables.at("cpu").m_partitions.size() == expected);
+        reopened.m_time_series_tables.at("cpu").m_partitions.size() ==
+            expected);
 
-  store::destroy(st);
+  storage::destroy(st);
 
   /* A duration out of range is refused. */
   test_dir_t other;
@@ -917,7 +943,7 @@ static void test_partition_span() {
   CHECK(db_open(other.m_path, &options, &database).code() ==
         DB_INVALID_ARGUMENT);
 
-  options.m_partition_duration_hours = STORE_MAX_PARTITION_HOURS + 1;
+  options.m_partition_duration_hours = STORAGE_MAX_PARTITION_HOURS + 1;
   CHECK(db_open(other.m_path, &options, &database).code() ==
         DB_INVALID_ARGUMENT);
 
@@ -940,7 +966,7 @@ static void test_rejected_statements() {
       "SELECT 1; SELECT 2",
       "SELECT * FROM duckdb_tables()",
       "SELECT * FROM read_csv('/etc/passwd')",
-      "SELECT * FROM _pt_memtable_scan(1, 'cpu')",
+      "SELECT * FROM _pt_memtable_scan('cpu')",
       "ATTACH 'x.db'",
       /* Syntax errors and statement counts, found by the C API. */
       "SELEC 1",
@@ -1333,9 +1359,9 @@ static void test_command_settings() {
 /** Each source keeps its own duration through pruning, joins and reopening. */
 static void test_mixed_hour_spans() {
   test_dir_t dir;
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, 24, &st).ok());
-  store::destroy(st);
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  storage::destroy(st);
 
   db *database = nullptr;
   db::options_t options = *deferred_flush_options();
@@ -1406,17 +1432,22 @@ static void test_mixed_hour_spans() {
   flush(*database);
 
   db_close(database);
-  REQUIRE(store::open(dir.m_path, 168, &st).ok());
+  REQUIRE(storage::open(dir.m_path, 168, &st).ok());
   CHECK_EQ(st->catalog().m_partition_duration_hours, uint32_t{24});
-  CHECK_EQ(st->catalog().m_tables.at("hourly").m_partition_duration_hours,
+  CHECK_EQ(st->catalog()
+               .m_time_series_tables.at("hourly")
+               .m_partition_duration_hours,
            uint32_t{1});
-  CHECK_EQ(st->catalog().m_tables.at("daily").m_partition_duration_hours,
-           uint32_t{24});
-  CHECK_EQ(st->catalog().m_tables.at("five").m_partition_duration_hours,
-           uint32_t{5});
-  CHECK_EQ(st->catalog().m_tables.at("empty").m_partition_duration_hours,
-           uint32_t{3});
-  store::destroy(st);
+  CHECK_EQ(
+      st->catalog().m_time_series_tables.at("daily").m_partition_duration_hours,
+      uint32_t{24});
+  CHECK_EQ(
+      st->catalog().m_time_series_tables.at("five").m_partition_duration_hours,
+      uint32_t{5});
+  CHECK_EQ(
+      st->catalog().m_time_series_tables.at("empty").m_partition_duration_hours,
+      uint32_t{3});
+  storage::destroy(st);
 }
 
 /** Auto-creation stays WAL-only and uses the persisted default after replay. */
@@ -1434,22 +1465,23 @@ static void test_unflushed_default_span() {
 
   db_close(database);
 
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, 24, &st).ok());
-  CHECK(st->catalog().m_tables.empty());
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  CHECK(st->catalog().m_time_series_tables.empty());
   CHECK_EQ(st->catalog().m_flushed_seq, batch_seq_t{0});
   CHECK_EQ(st->catalog().m_partition_duration_hours, uint32_t{5});
-  store::destroy(st);
+  storage::destroy(st);
   options.m_partition_duration_hours = 24;
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
   CHECK(query_int(*database, "SELECT count(*) FROM m") == 1);
   flush(*database);
 
   db_close(database);
-  REQUIRE(store::open(dir.m_path, 24, &st).ok());
-  CHECK_EQ(st->catalog().m_tables.at("m").m_partition_duration_hours,
-           uint32_t{5});
-  store::destroy(st);
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  CHECK_EQ(
+      st->catalog().m_time_series_tables.at("m").m_partition_duration_hours,
+      uint32_t{5});
+  storage::destroy(st);
 }
 
 /** Run query validation, snapshot, conversion and concurrency tests. */

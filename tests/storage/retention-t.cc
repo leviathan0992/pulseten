@@ -8,7 +8,7 @@
  *    dropped whole and for good, queries that started before a drop, and the
  *    background thread dropping by the wall clock.
  *
- * Covers: src/db/db.cc, src/store/store.cc
+ * Covers: src/db/db.cc, src/storage/storage.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -26,12 +26,12 @@
 #include "db.h"
 #include "ingest.h"
 #include "query.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
 #include "test_fixture.h"
 #include "test_point.h"
-#include "test_store.h"
+#include "test_storage.h"
 #include "test_util.h"
 #include "ut.h"
 
@@ -97,7 +97,7 @@ static void test_reject_old_writes() {
   db_close(database);
 
   /* Too long a retention period. */
-  options.m_retention_hours = STORE_MAX_RETENTION_HOURS + 1;
+  options.m_retention_hours = STORAGE_MAX_RETENTION_HOURS + 1;
   CHECK(db_open(dir.m_path, &options, &database).code() == DB_INVALID_ARGUMENT);
 
   return;
@@ -124,13 +124,13 @@ static void test_expire() {
 
   db_close(database);
 
-  store *st = nullptr;
+  storage *st = nullptr;
   REQUIRE(
-      store::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
+      storage::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
 
-  CHECK(st->catalog().m_tables.at("m").m_partitions.size() == 20);
+  CHECK(st->catalog().m_time_series_tables.at("m").m_partitions.size() == 20);
 
-  store::destroy(st);
+  storage::destroy(st);
   CHECK(db_open(dir.m_path, &options, &database).ok());
 
   /* Now: nothing has passed 30 days. */
@@ -170,20 +170,20 @@ static void test_expire() {
 
   /* The catalog and physical tables both retain only the surviving days. */
   REQUIRE(
-      store::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
+      storage::open(dir.m_path, options.m_partition_duration_hours, &st).ok());
 
-  CHECK(st->catalog().m_tables.at("m").m_partitions.size() == 16);
+  CHECK(st->catalog().m_time_series_tables.at("m").m_partitions.size() == 16);
 
   int64_t tables = -1;
-  CHECK(
-      test_store_query_int(*st,
-                           "SELECT count(*) FROM information_schema.tables "
-                           "WHERE regexp_matches(table_name, '^_pt_t[0-9]+_')",
-                           tables)
-          .ok());
+  CHECK(test_storage_query_int(
+            *st,
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE regexp_matches(table_name, '^_pt_t[0-9]+_')",
+            tables)
+            .ok());
   CHECK(tables == 16);
 
-  store::destroy(st);
+  storage::destroy(st);
 
   return;
 }
@@ -418,14 +418,14 @@ static void test_set_unflushed() {
   CHECK(write_at(*database, now, 2).ok());
   CHECK(database->set_table_options("m", {1}).ok());
 
-  const store_catalog_t &catalog =
-      db_test_access::store_handle(*database).catalog();
+  const storage_catalog_t &catalog =
+      db_test_access::storage_handle(*database).catalog();
   CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{0});
-  REQUIRE(catalog.m_tables.count("m") == 1);
-  CHECK(catalog.m_tables.at("m").m_partitions.empty());
-  CHECK(!catalog.m_tables.at("m").initialized());
-  CHECK(catalog.m_tables.at("m").m_schema.m_columns.empty());
-  CHECK(catalog.m_tables.at("m").m_retention_hours == 1);
+  REQUIRE(catalog.m_time_series_tables.count("m") == 1);
+  CHECK(catalog.m_time_series_tables.at("m").m_partitions.empty());
+  CHECK(!catalog.m_time_series_tables.at("m").initialized());
+  CHECK(catalog.m_time_series_tables.at("m").m_schema.m_columns.empty());
+  CHECK(catalog.m_time_series_tables.at("m").m_retention_hours == 1);
 
   db_close(database);
 
@@ -437,14 +437,14 @@ static void test_set_unflushed() {
   CHECK_EQ(query_int(*database, "SELECT count(*) FROM m"), int64_t{1});
   CHECK(database->set_table_options("m", {}).ok());
   CHECK_EQ(query_int(*database, "SELECT count(*) FROM m"), int64_t{2});
-  CHECK(!db_test_access::store_handle(*database)
+  CHECK(!db_test_access::storage_handle(*database)
              .catalog()
-             .m_tables.at("m")
+             .m_time_series_tables.at("m")
              .m_retention_hours);
   flush(*database);
-  CHECK_EQ(db_test_access::store_handle(*database)
+  CHECK_EQ(db_test_access::storage_handle(*database)
                .catalog()
-               .m_tables.at("m")
+               .m_time_series_tables.at("m")
                .m_partition_duration_hours,
            uint32_t{24});
 
@@ -474,25 +474,27 @@ static void test_set_failures() {
           DB_INVALID_ARGUMENT);
     CHECK(database->set_table_options("_pt_state", {1}).code() ==
           DB_INVALID_ARGUMENT);
-    CHECK(database->set_table_options("m", {STORE_MAX_RETENTION_HOURS + 1})
+    CHECK(database->set_table_options("m", {STORAGE_MAX_RETENTION_HOURS + 1})
               .code() == DB_INVALID_ARGUMENT);
     CHECK(database->exec("CREATE TABLE ordinary(v INT)").ok());
     CHECK(database->set_table_options("ordinary", {1}).code() ==
           DB_INVALID_ARGUMENT);
 
     if (failure == 1) {
-      ut_debug_global().arm("store.commit", DB_IO_ERROR);
+      ut_debug_global().arm("storage.commit", DB_IO_ERROR);
     } else {
-      ut_debug_global().arm("store.table_options", DB_IO_ERROR);
+      ut_debug_global().arm("storage.table_options", DB_IO_ERROR);
     }
 
     if (failure == 2) {
-      ut_debug_global().arm("store.rollback", DB_IO_ERROR);
+      ut_debug_global().arm("storage.rollback", DB_IO_ERROR);
     }
 
     const db_status_t err = database->set_table_options("m", {1});
     CHECK(err.code() == (failure == 0 ? DB_IO_ERROR : DB_OUTCOME_UNKNOWN));
-    CHECK(db_test_access::store_handle(*database).catalog().m_tables.empty());
+    CHECK(db_test_access::storage_handle(*database)
+              .catalog()
+              .m_time_series_tables.empty());
 
     if (failure == 0) {
       CHECK(database->set_table_options("m", {0}).ok());
@@ -566,7 +568,7 @@ static void test_partition_growth() {
   CHECK_EQ(stats.m_visible_seq, batch_seq_t{17});
   CHECK_EQ(query_int(*database, "SELECT count(*) FROM m"), int64_t{4097});
   CHECK(database->set_table_options("m", {5000}).ok());
-  CHECK_EQ(db_test_access::store_handle(*database).catalog().m_flushed_seq,
+  CHECK_EQ(db_test_access::storage_handle(*database).catalog().m_flushed_seq,
            batch_seq_t{0});
 
   db_close(database);
@@ -603,7 +605,7 @@ static void test_expiry_with_pending_writes() {
 
   /* A new partition leaves pending writes for the normal flush path. */
   CHECK(write_at(*database, now + 3 * TEST_DAY_US, 4).ok());
-  CHECK_EQ(db_test_access::store_handle(*database).catalog().m_flushed_seq,
+  CHECK_EQ(db_test_access::storage_handle(*database).catalog().m_flushed_seq,
            batch_seq_t{2});
   flush(*database);
   CHECK(db_test_access::expire(*database, now).ok());
@@ -908,12 +910,12 @@ static void test_partition_growth_without_flush() {
     db_cursor *old = nullptr;
     REQUIRE(database->open_cursor("SELECT count(*) FROM m", false, &old).ok());
 
-    ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY);
+    ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
     CHECK(write_at(*database, now, 3).ok());
-    CHECK_EQ(ut_debug_global().failures("store.append"), uint64_t{0});
-    CHECK_EQ(db_test_access::store_handle(*database).catalog().m_flushed_seq,
+    CHECK_EQ(ut_debug_global().failures("storage.append"), uint64_t{0});
+    CHECK_EQ(db_test_access::storage_handle(*database).catalog().m_flushed_seq,
              stored ? batch_seq_t{2} : batch_seq_t{0});
-    ut_debug_global().disarm("store.append");
+    ut_debug_global().disarm("storage.append");
 
     query_rows_t rows;
     REQUIRE(old->fetch(rows).ok());

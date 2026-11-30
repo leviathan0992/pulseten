@@ -675,6 +675,59 @@ func TestCloseWithRows(t *testing.T) {
 	rows.Close()
 }
 
+func TestCloseReleasesRowsForWaitingWriter(t *testing.T) {
+	opts := DefaultOptions()
+	// Bound the test even if Close waits for the writer before closing rows.
+	opts.WriteLockTimeout = 3 * time.Second
+	db, dir := openTestDB(t, &opts)
+	if err := db.Write("m", Point{Time: t0, Fields: []Field{{"v", 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query("SELECT v FROM m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	written := make(chan error, 1)
+	go func() {
+		written <- db.Write("m", Point{Time: t0, Fields: []Field{{"extra", 2}}})
+	}()
+
+	// The open cursor holds a shared table lock. Once the writer is queued
+	// for exclusive access, a second reader can no longer pass it.
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		probe, err := db.QueryContext(ctx, "SELECT v FROM m")
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe.Close()
+		select {
+		case err := <-written:
+			t.Fatalf("writer returned before Close: %v", err)
+		default:
+		}
+	}
+
+	db.Close()
+	if err := <-written; err != nil {
+		t.Fatalf("queued write during Close: %v", err)
+	}
+	reopened, err := Open(dir, &opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got := queryAll(t, reopened, "SELECT extra FROM m WHERE extra IS NOT NULL"); len(got) != 1 || got[0][0] != int64(2) {
+		t.Fatalf("reopened rows: %v", got)
+	}
+}
+
 // TestCloseDuringExec closes a database while ExecContext is running: Close
 // waits for the call instead of freeing its handle, and later calls fail.
 func TestCloseDuringExec(t *testing.T) {

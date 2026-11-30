@@ -71,7 +71,7 @@ static void test_capacity() {
     CHECK(mt->has_space() == expected);
 
     test_memtable::snapshot_t snapshot;
-    snapshot_all(*mt, snapshot);
+    mt->pin_snapshot(snapshot);
     mt->retire(1);
 
     test_memtable::stats_t stats;
@@ -103,14 +103,14 @@ static void test_reserve_then_publish() {
   CHECK(schema != nullptr && schema->m_columns.size() == 2);
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
+  mt->pin_snapshot(snapshot);
   CHECK(snapshot.m_visible_seq == 0 && snapshot_schemas(*mt, snapshot).empty());
 
   mt->release_snapshot(snapshot);
 
   /* Published: readers see it. */
   mt->publish(1);
-  snapshot_all(*mt, snapshot);
+  mt->pin_snapshot(snapshot);
   CHECK(snapshot.m_visible_seq == 1);
   CHECK(snapshot_schemas(*mt, snapshot).size() == 1);
 
@@ -153,7 +153,7 @@ static void test_column_prefixes() {
   mt->publish(3);
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
+  mt->pin_snapshot(snapshot);
 
   const schema_ref_t visible_schema = snapshot_schema(*mt, snapshot, "m");
   const std::vector<const batch_t *> batches = snapshot_batches(snapshot, "m");
@@ -193,7 +193,6 @@ static void test_schema_prefix_lifetime() {
   ingest_field_t b[] = {field_int("a", 2), field_int("b", 3)};
   plan_write(*mt, "m", b, 2, plan);
   CHECK(mt->reserve(2, plan).ok());
-  CHECK(mt->align_snapshot(0, snapshot).ok());
   CHECK(snapshot_schema(*mt, snapshot, "m")->m_columns.size() == 2);
   CHECK(snapshot.m_visible_seq == 1);
 
@@ -286,7 +285,7 @@ static void reserve_writes(test_memtable &mt, int n) {
 @return the visible_seq of a new snapshot */
 static batch_seq_t visible_seq(test_memtable &mt) {
   test_memtable::snapshot_t snapshot;
-  snapshot_all(mt, snapshot);
+  mt.pin_snapshot(snapshot);
 
   const batch_seq_t seq = snapshot.m_visible_seq;
   mt.release_snapshot(snapshot);
@@ -398,7 +397,7 @@ static void test_concurrent_writers() {
   }
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*shared.m_memtable, snapshot);
+  shared.m_memtable->pin_snapshot(snapshot);
   CHECK(snapshot.m_visible_seq == static_cast<batch_seq_t>(threads * count));
 
   /* 2 base columns plus one new column per thread every 50 writes. */
@@ -441,7 +440,7 @@ static void test_heterogeneous_byte_accounting() {
   write_value(*mt, 1, "m", 1);
 
   test_memtable::snapshot_t old;
-  snapshot_all(*mt, old);
+  mt->pin_snapshot(old);
 
   ingest_field_t narrow_field = field_int("n", 4);
   ingest_plan_t narrow;
@@ -485,7 +484,7 @@ static void test_heterogeneous_byte_accounting() {
         stats.m_retired_bytes == small_bytes);
 
   test_memtable::snapshot_t newer;
-  snapshot_all(*mt, newer);
+  mt->pin_snapshot(newer);
   mt->retire(3);
   mt->stats(stats);
   CHECK(stats.m_live_rows == 0 && stats.m_live_bytes == 0);
@@ -538,8 +537,8 @@ static void test_collect_and_retire() {
 
   /* Retired writes leave the snapshot; schemas stay for planning. */
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
-  CHECK(snapshot.m_base_seq == 2 && snapshot.m_visible_seq == 2 &&
+  mt->pin_snapshot(snapshot);
+  CHECK(snapshot.m_flushed_seq == 2 && snapshot.m_visible_seq == 2 &&
         snapshot_schemas(*mt, snapshot).empty());
 
   mt->release_snapshot(snapshot);
@@ -563,7 +562,7 @@ static void test_snapshot_pins_retired() {
   write_value(*mt, 2, "m", 2);
 
   test_memtable::snapshot_t old_snap;
-  snapshot_all(*mt, old_snap);
+  mt->pin_snapshot(old_snap);
 
   mt->retire(2);
 
@@ -579,7 +578,7 @@ static void test_snapshot_pins_retired() {
 
   /* A newer snapshot does not see them and does not hold them. */
   test_memtable::snapshot_t new_snap;
-  snapshot_all(*mt, new_snap);
+  mt->pin_snapshot(new_snap);
   CHECK(snapshot_schemas(*mt, new_snap).empty());
 
   mt->release_snapshot(new_snap);
@@ -589,7 +588,7 @@ static void test_snapshot_pins_retired() {
 
   /* Releasing the old one frees them. */
   mt->release_snapshot(old_snap);
-  CHECK(old_snap.m_owner == nullptr);
+  CHECK(old_snap.m_memtable == nullptr);
 
   mt->stats(stats);
   CHECK(stats.m_retired_write_count == 0);
@@ -612,7 +611,7 @@ static void test_snapshot_schema_lookup() {
   }
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
+  mt->pin_snapshot(snapshot);
 
   ingest_field_t fields[] = {field_int("future", 3)};
 
@@ -641,9 +640,9 @@ static void test_snapshot_schema_lookup() {
   test_memtable::destroy(mt);
 }
 
-/** Reconcile across a partial flush, then keep only the query's original
-upper boundary while later writes and flushes advance. */
-static void test_interval_reconciliation() {
+/** Pin after a partial flush and retain exactly that interval across later
+writes and flushes. */
+static void test_snapshot_after_partial_flush() {
   test_memtable *mt = nullptr;
   CHECK(test_memtable::create(0, 0, &mt).ok());
 
@@ -653,10 +652,9 @@ static void test_interval_reconciliation() {
   write_value(*mt, 4, "b", 4);
 
   test_memtable::snapshot_t snapshot;
-  mt->pin_snapshot(snapshot);
   mt->retire(2);
-  CHECK(mt->align_snapshot(2, snapshot).ok());
-  CHECK(snapshot.m_base_seq == 2 && snapshot.m_visible_seq == 4);
+  mt->pin_snapshot(snapshot);
+  CHECK(snapshot.m_flushed_seq == 2 && snapshot.m_visible_seq == 4);
   CHECK(snapshot_schema(*mt, snapshot, "a") == nullptr);
   CHECK(snapshot_schemas(*mt, snapshot).size() == 1);
   CHECK(snapshot_schema(*mt, snapshot, "b") != nullptr);
@@ -676,8 +674,19 @@ static void test_interval_reconciliation() {
   CHECK(stats.m_retired_bytes > 0);
   CHECK(stats.m_live_bytes == 0 && stats.m_live_writes == 0);
 
+  /* The old reader covers only writes 3 and 4. Later complete blocks must
+  disappear while the reader can still scan its original rows. */
+  for (batch_seq_t seq = 6; seq <= 1024; ++seq) {
+    write_value(*mt, seq, "b", seq);
+    mt->retire(seq);
+  }
+  mt->stats(stats);
+  CHECK(stats.m_allocated_blocks == 1);
+  CHECK(snapshot_batches(snapshot, "b") == batches);
+
   mt->release_snapshot(snapshot);
   mt->stats(stats);
+  CHECK(stats.m_allocated_blocks == 0);
   CHECK(stats.m_retired_write_count == 0 && stats.m_retired_bytes == 0);
 
   mt->release_snapshot(snapshot);
@@ -685,26 +694,25 @@ static void test_interval_reconciliation() {
 }
 
 /** Equal lower boundaries are independently registered; an empty interval
-does not prevent reclamation after storage overtakes its upper boundary. */
+allows subsequent flushed batches to be reclaimed. */
 static void test_shared_and_empty_intervals() {
   test_memtable *mt = nullptr;
   CHECK(test_memtable::create(0, 0, &mt).ok());
 
   write_value(*mt, 1, "m", 1);
-  test_memtable::snapshot_t first, second, overtaken;
-  snapshot_all(*mt, first);
-  snapshot_all(*mt, second);
-  mt->pin_snapshot(overtaken);
+  test_memtable::snapshot_t first, second, empty_snapshot;
+  mt->pin_snapshot(first);
+  mt->pin_snapshot(second);
   write_value(*mt, 2, "m", 2);
   mt->retire(2);
-  CHECK(mt->align_snapshot(2, overtaken).ok());
-  CHECK(overtaken.m_base_seq == 2 && overtaken.m_visible_seq == 2);
-  CHECK(snapshot_schemas(*mt, overtaken).empty());
+  mt->pin_snapshot(empty_snapshot);
+  CHECK(empty_snapshot.m_flushed_seq == 2 && empty_snapshot.m_visible_seq == 2);
+  CHECK(snapshot_schemas(*mt, empty_snapshot).empty());
 
   write_value(*mt, 3, "m", 3);
 
   test_memtable::snapshot_t later;
-  snapshot_all(*mt, later);
+  mt->pin_snapshot(later);
   mt->retire(3);
 
   mt->release_snapshot(first);
@@ -727,12 +735,12 @@ static void test_shared_and_empty_intervals() {
   CHECK(stats.m_retired_write_count == 0);
 
   /* Its EOF remains valid after the deque has reclaimed past this interval. */
-  batch_seq_t seq = overtaken.m_base_seq;
+  batch_seq_t seq = empty_snapshot.m_flushed_seq;
   const batch_t *batch = nullptr;
-  CHECK(mt->scan_batches(overtaken, "m", seq, &batch, 1) == 0);
-  CHECK(seq == overtaken.m_visible_seq);
+  CHECK(mt->scan_batches(empty_snapshot, "m", seq, &batch, 1) == 0);
+  CHECK(seq == empty_snapshot.m_visible_seq);
 
-  mt->release_snapshot(overtaken);
+  mt->release_snapshot(empty_snapshot);
   test_memtable::destroy(mt);
 }
 
@@ -744,12 +752,12 @@ static void test_snapshot_upper_bounds() {
 
   write_value(*mt, 1, "m", 1);
   test_memtable::snapshot_t short_snap, long_snap;
-  snapshot_all(*mt, short_snap);
+  mt->pin_snapshot(short_snap);
 
   const batch_t *borrowed = snapshot_batches(short_snap, "m")[0];
   const uint64_t bytes = borrowed->calculate_data_bytes();
   write_value(*mt, 2, "m", 2);
-  snapshot_all(*mt, long_snap);
+  mt->pin_snapshot(long_snap);
   mt->retire(2);
   mt->release_snapshot(long_snap);
 
@@ -773,7 +781,7 @@ static void test_snapshot_upper_bounds() {
 
   /* Appending after removing a deque containing holes preserves seq offsets. */
   write_value(*mt, 201, "m", 201);
-  snapshot_all(*mt, long_snap);
+  mt->pin_snapshot(long_snap);
   CHECK(snapshot_batches(long_snap, "m")[0]->m_columns[1].m_integers[0] == 201);
 
   mt->release_snapshot(long_snap);
@@ -804,14 +812,15 @@ static void test_interval_reclamation_model() {
       }
 
       snapshots[slot] = std::make_unique<test_memtable::snapshot_t>();
-      mt->pin_snapshot(*snapshots[slot]);
 
       if (seq % 10 == 0) {
         flushed = seq - 1;
         mt->retire(flushed);
       }
 
-      CHECK(mt->align_snapshot(flushed, *snapshots[slot]).ok());
+      mt->pin_snapshot(*snapshots[slot]);
+      CHECK(snapshots[slot]->m_flushed_seq == flushed);
+      CHECK(snapshots[slot]->m_visible_seq == seq);
     } else if (seq % 7 == 0 && snapshots[slot] != nullptr) {
       mt->release_snapshot(*snapshots[slot]);
       snapshots[slot].reset();
@@ -826,7 +835,7 @@ static void test_interval_reclamation_model() {
 
     for (batch_seq_t candidate = 1; candidate <= flushed; ++candidate) {
       for (const auto &snapshot : snapshots) {
-        if (snapshot != nullptr && candidate > snapshot->m_base_seq &&
+        if (snapshot != nullptr && candidate > snapshot->m_flushed_seq &&
             candidate <= snapshot->m_visible_seq) {
           ++expected;
           break;
@@ -840,9 +849,9 @@ static void test_interval_reclamation_model() {
       }
 
       const auto batches = snapshot_batches(*snapshot, "m");
-      CHECK(batches.size() == snapshot->m_visible_seq - snapshot->m_base_seq);
+      CHECK(batches.size() == snapshot->m_visible_seq - snapshot->m_flushed_seq);
 
-      batch_seq_t candidate = snapshot->m_base_seq;
+      batch_seq_t candidate = snapshot->m_flushed_seq;
 
       for (const batch_t *batch : batches) {
         ++candidate;
@@ -885,8 +894,8 @@ static void test_interval_reclamation_model() {
   test_memtable::destroy(mt);
 }
 
-/** A failed reconciliation retains the original protection until cleanup. */
-static void test_failed_interval_completion() {
+/** A snapshot keeps both bounds and its batch after that batch is flushed. */
+static void test_snapshot_survives_retirement() {
   test_memtable *mt = nullptr;
   CHECK(test_memtable::create(10, 0, &mt).ok());
 
@@ -895,9 +904,7 @@ static void test_failed_interval_completion() {
   test_memtable::snapshot_t snapshot;
   mt->pin_snapshot(snapshot);
   mt->retire(11);
-  CHECK(mt->align_snapshot(9, snapshot).code() == DB_CORRUPTION);
-  CHECK(mt->align_snapshot(12, snapshot).code() == DB_CORRUPTION);
-  CHECK(snapshot.m_base_seq == 10 && snapshot.m_visible_seq == 11);
+  CHECK(snapshot.m_flushed_seq == 10 && snapshot.m_visible_seq == 11);
   CHECK(snapshot_batches(snapshot, "m")[0]->m_columns[1].m_integers[0] == 11);
 
   mt->release_snapshot(snapshot);
@@ -920,9 +927,9 @@ static void test_bounded_interval_reads() {
   }
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
+  mt->pin_snapshot(snapshot);
 
-  batch_seq_t seq = snapshot.m_base_seq;
+  batch_seq_t seq = snapshot.m_flushed_seq;
   const batch_t *batches[64];
   CHECK(mt->scan_batches(snapshot, "m", seq, batches, 64) == 0);
   CHECK(seq == 64);
@@ -983,8 +990,8 @@ static void test_restore_schema() {
   mt->publish(11);
 
   test_memtable::snapshot_t snapshot;
-  snapshot_all(*mt, snapshot);
-  CHECK(snapshot.m_base_seq == 10 && snapshot.m_visible_seq == 11);
+  mt->pin_snapshot(snapshot);
+  CHECK(snapshot.m_flushed_seq == 10 && snapshot.m_visible_seq == 11);
   CHECK(snapshot_batches(snapshot, "m").size() == 1);
   CHECK(snapshot_schema(*mt, snapshot, "m")->m_columns.size() == 3);
   CHECK(snapshot_batches(snapshot, "m")[0]->m_columns.size() == 2);
@@ -1079,7 +1086,7 @@ static void reader_main(reader_arg_t *arg) {
     }
 
     test_memtable::snapshot_t snapshot;
-    snapshot_all(*arg->m_memtable, snapshot);
+    arg->m_memtable->pin_snapshot(snapshot);
 
     size_t batches = 0;
 
@@ -1094,7 +1101,7 @@ static void reader_main(reader_arg_t *arg) {
       }
     }
 
-    if (batches != snapshot.m_visible_seq - snapshot.m_base_seq) {
+    if (batches != snapshot.m_visible_seq - snapshot.m_flushed_seq) {
       arg->m_errors++;
     }
 
@@ -1190,7 +1197,7 @@ static void test_concurrent_reclamation() {
   mt->publish(1);
 
   test_memtable::snapshot_t old;
-  snapshot_all(*mt, old);
+  mt->pin_snapshot(old);
 
   const batch_t *borrowed = snapshot_batches(old, "m")[0];
   const uint64_t bytes = borrowed->calculate_data_bytes();
@@ -1297,11 +1304,11 @@ int main(int argc, char **argv) {
       {"snapshot_pins_retired", test_snapshot_pins_retired},
       {"snapshot_schema_lookup", test_snapshot_schema_lookup},
 
-      {"interval_reconciliation", test_interval_reconciliation},
+      {"snapshot_after_partial_flush", test_snapshot_after_partial_flush},
       {"shared_and_empty_intervals", test_shared_and_empty_intervals},
       {"snapshot_upper_bounds", test_snapshot_upper_bounds},
       {"interval_reclamation_model", test_interval_reclamation_model},
-      {"failed_interval_completion", test_failed_interval_completion},
+      {"snapshot_survives_retirement", test_snapshot_survives_retirement},
       {"bounded_interval_reads", test_bounded_interval_reads},
 
       {"restore_schema", test_restore_schema},

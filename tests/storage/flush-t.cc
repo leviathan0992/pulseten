@@ -8,7 +8,7 @@
  *    replays only what is not stored, flushes run alongside writes, and
  *    injected failures of a flush commit or of opening are recovered.
  *
- * Covers: src/db/db.cc, src/store/store.cc
+ * Covers: src/db/db.cc, src/storage/storage.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -28,12 +28,12 @@
 #include "db.h"
 #include "ingest.h"
 #include "memtable.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
 #include "test_fixture.h"
 #include "test_point.h"
-#include "test_store.h"
+#include "test_storage.h"
 #include "test_util.h"
 #include "ut.h"
 #include "wal.h"
@@ -200,23 +200,23 @@ static void test_schema_across_flush() {
   db_close(database);
 
   /* Check the latest stored column directory after releasing the database. */
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, STORE_DEFAULT_PARTITION_HOURS, &st).ok());
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, STORAGE_DEFAULT_PARTITION_HOURS, &st).ok());
 
-  const store_catalog_t &state = st->catalog();
-  const store_table_t &m = state.m_tables.find("m")->second;
+  const storage_catalog_t &state = st->catalog();
+  const storage_table_t &m = state.m_time_series_tables.find("m")->second;
   CHECK(m.m_schema.m_columns.size() == 3);
 
   int64_t nulls = -1;
-  CHECK(test_store_query_int(*st,
-                             "SELECT count(*) FROM " +
-                                 m.m_partitions.begin()->second.m_table_name +
-                                 " WHERE c2 IS NULL",
-                             nulls)
+  CHECK(test_storage_query_int(*st,
+                               "SELECT count(*) FROM " +
+                                   m.m_partitions.begin()->second.m_table_name +
+                                   " WHERE c2 IS NULL",
+                               nulls)
             .ok());
   CHECK(nulls == 2);
 
-  store::destroy(st);
+  storage::destroy(st);
 
   return;
 }
@@ -230,7 +230,7 @@ static void test_flush_failure() {
 
   /* Rollback preserves the batch, but the instance cannot continue. */
   db::flush_info_t info;
-  ut_debug_global().arm("store.append", DB_ERROR);
+  ut_debug_global().arm("storage.append", DB_ERROR);
 
   const db_status_t status = database->flush(info);
   CHECK(status.code() == DB_ERROR);
@@ -266,7 +266,7 @@ static void test_flush_commit_failure() {
   CHECK(write_id(*database, 2).ok());
 
   db::flush_info_t info;
-  ut_debug_global().arm("store.commit", DB_IO_ERROR);
+  ut_debug_global().arm("storage.commit", DB_IO_ERROR);
   CHECK_EQ(database->flush(info).code(), DB_OUTCOME_UNKNOWN);
   CHECK_EQ(info.m_writes, uint64_t{0});
   CHECK_EQ(write_id(*database, 3).code(), DB_FENCED);
@@ -312,10 +312,10 @@ static void test_flush_oom(bool fail_rollback) {
   REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
 
   CHECK(write_id(*database, 1).ok());
-  ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY, -1);
+  ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY, -1);
 
   if (fail_rollback) {
-    ut_debug_global().arm("store.rollback", DB_ERROR);
+    ut_debug_global().arm("storage.rollback", DB_ERROR);
   }
 
   db::flush_info_t info;
@@ -341,7 +341,7 @@ static void test_flush_oom(bool fail_rollback) {
   CHECK(query_all(*database, "SELECT id FROM k", result).ok());
   CHECK(result.m_rows.size() == 1 && result.m_rows[0][0].m_integer == 1);
   CHECK(write_id(*database, 2).ok());
-  ut_debug_global().disarm("store.append");
+  ut_debug_global().disarm("storage.append");
   CHECK(database->flush(info).ok());
   CHECK(info.m_writes == 2 && test_flushed_seq(*database) == 2);
 
@@ -624,10 +624,39 @@ static void test_cleanup_failure() {
   db_close(database);
 }
 
+/** Close deletes the WAL a flush stored, even when no flusher pass purged it
+after the flush; the stored rows survive the reopen. */
+static void test_close_purges_stored_wal() {
+  test_dir_t dir;
+  db *database = nullptr;
+  CHECK(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  CHECK(write_id(*database, 1).ok());
+  CHECK(write_id(*database, 2).ok());
+
+  /* An explicit flush stores both writes but does not purge. */
+  db::flush_info_t info;
+  CHECK(database->flush(info).ok());
+  CHECK(info.m_writes == 2);
+  CHECK(access(dir.file(wal_file_name(1).c_str()).c_str(), F_OK) == 0);
+
+  db_close(database);
+
+  /* Only the empty file that continues the sequence remains. */
+  struct stat st;
+  CHECK(access(dir.file(wal_file_name(1).c_str()).c_str(), F_OK) != 0);
+  CHECK(stat(dir.file(wal_file_name(3).c_str()).c_str(), &st) == 0);
+  CHECK(st.st_size == WAL_FILE_HEADER_BYTES);
+
+  CHECK(reopen_ids(dir) == std::vector<int64_t>({1, 2}));
+
+  return;
+}
+
 /** Run flush ordering, snapshot and failure tests. */
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"cleanup_failure", test_cleanup_failure},
+      {"close_purges_stored_wal", test_close_purges_stored_wal},
       {"flush_and_reopen", test_flush_and_reopen},
       {"schema_across_flush", test_schema_across_flush},
       {"recover_short_prefix", test_recover_short_prefix},
@@ -635,7 +664,8 @@ int main(int argc, char **argv) {
       {"flush_commit_failure", test_flush_commit_failure},
       {"open_failure/wal_write_header",
        [] { test_open_failure("wal.write_header"); }},
-      {"open_failure/store_commit", [] { test_open_failure("store.commit"); }},
+      {"open_failure/storage_commit",
+       [] { test_open_failure("storage.commit"); }},
       {"flush_oom/clean_rollback", [] { test_flush_oom(false); }},
       {"flush_oom/failed_rollback", [] { test_flush_oom(true); }},
       {"flush_memory_limit", test_flush_memory_limit},

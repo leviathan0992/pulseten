@@ -361,3 +361,87 @@ func TestWriteLockTimeoutBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestResultColumnBoundsAndOwnership(t *testing.T) {
+	db, _ := openTestDB(t, nil)
+	rows, err := db.Query("SELECT 42::BIGINT, true, 3.5::DOUBLE, 'text', DATE '2026-01-01'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	rows.Columns()[0].Type = TypeVarchar
+	if value := rows.Value(0); value != int64(42) {
+		t.Fatalf("metadata edit changed value to %#v", value)
+	}
+	indices := []int{-10, 10}
+	if strconv.IntSize == 64 {
+		wide := int64(1) << 32
+		indices = append(indices, int(-wide), int(wide))
+	}
+	for _, i := range indices {
+		if !rows.IsNull(i) || rows.Int64(i) != 0 || rows.Bool(i+1) || rows.Float64(i+2) != 0 || rows.String(i+3) != "" || !rows.Time(i+4).IsZero() || rows.Value(i) != nil {
+			t.Fatalf("out-of-range column wrapped at %d", i)
+		}
+	}
+}
+
+func TestRowsTimeColumnType(t *testing.T) {
+	db, _ := openTestDB(t, nil)
+	rows, err := db.Query("SELECT 'hello', 42::BIGINT, NULL::TIMESTAMP, TIMESTAMP '1970-01-01'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	for col := 0; col < 3; col++ {
+		if got := rows.Time(col); !got.IsZero() {
+			t.Errorf("Time(%d) = %v, want zero time", col, got)
+		}
+	}
+	if got, want := rows.Time(3), time.Unix(0, 0).UTC(); got != want {
+		t.Errorf("Time(3) = %v, want %v", got, want)
+	}
+}
+
+func TestInfiniteTemporalResults(t *testing.T) {
+	db, _ := openTestDB(t, nil)
+	for _, typ := range []string{"DATE", "TIMESTAMP"} {
+		for _, literal := range []string{"infinity", "-infinity"} {
+			rows, err := db.Query("SELECT " + typ + " '" + literal + "'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows.Next() || !errors.Is(rows.Err(), ErrInvalidArgument) {
+				t.Errorf("%s %s: %v", typ, literal, rows.Err())
+			}
+			rows.Close()
+		}
+	}
+}
+
+func TestShadowedCTEDoesNotBlockSchemaWrite(t *testing.T) {
+	opts := DefaultOptions()
+	opts.WriteLockTimeout = 100 * time.Millisecond
+	db, _ := openTestDB(t, &opts)
+	point := Point{Time: t0, Fields: []Field{{"v", 1}}}
+	if err := db.Write("cpu", point); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query("WITH cpu AS (SELECT 7 AS v) SELECT v FROM cpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() || rows.Int64(0) != 7 {
+		t.Fatal(rows.Err())
+	}
+	point.Fields = []Field{{"extra", 2}}
+	if err = db.Write("cpu", point); err != nil {
+		t.Fatal(err)
+	}
+}

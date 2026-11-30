@@ -418,7 +418,20 @@ static void test_result_snapshot(void) {
 
   CHECK(query_int(db, "SELECT count(*) FROM m") == 6100);
 
-  pulseten_stats(db, &stats);
+  /* The flush advances the flushed sequence before the pass counts it, after
+  WAL cleanup; wait for the count too. */
+  const struct timespec delay = {0, 10 * 1000000};
+
+  for (int waited = 0; waited < 5000; waited += 10) {
+    pulseten_stats(db, &stats);
+
+    if (stats.m_background_flushes > 0) {
+      break;
+    }
+
+    nanosleep(&delay, NULL);
+  }
+
   CHECK(stats.m_visible_seq == 3);
   CHECK(stats.m_flushed_seq >= 2 && stats.m_flushed_seq <= stats.m_visible_seq);
   CHECK(stats.m_background_flushes > 0);
@@ -1661,6 +1674,16 @@ static void test_table_options(void) {
   pulseten_options_init(&options);
   options.m_flush_interval_ms = 86400000;
 
+  const int64_t hour = 3600000000LL;
+  const int64_t now = (int64_t)time(NULL) * TEST_SECOND_US;
+
+  /* Setting a retention wakes the flusher, which drops partitions that end
+  before the cutoff. Start the partition holding now at least two hours
+  earlier, so the old write is hidden but its partition is kept. */
+  while ((now / hour) % options.m_partition_duration_hours < 2) {
+    options.m_partition_duration_hours++;
+  }
+
   pulseten_db_t *db = NULL;
   CHECK(pulseten_open(path_of("table-options"), &options, &db) == PULSETEN_OK);
 
@@ -1668,8 +1691,6 @@ static void test_table_options(void) {
     return;
   }
 
-  const int64_t hour = 3600000000LL;
-  const int64_t now = (int64_t)time(NULL) * TEST_SECOND_US;
   CHECK(write_cpu(db, now - 2 * hour, "old", 1) == PULSETEN_OK);
   CHECK(write_cpu(db, now, "new", 2) == PULSETEN_OK);
 

@@ -130,7 +130,8 @@ static inline db_status_t plan_for(const schema_t *schema,
     return (err);
   }
 
-  return (ingest_plan(schema, table_name, points, n, plan));
+  const std::string name(table_name);
+  return (ingest_plan(schema, &name, points, n, plan));
 }
 
 /** The schema a catalog would hold after applying a plan.

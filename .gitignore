@@ -7,6 +7,7 @@
 .vscode/
 .idea/
 compile_commands.json
+.nvimlog
 
 /docs/CODING.md
 

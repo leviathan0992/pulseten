@@ -31,7 +31,7 @@
 #include "memtable.h"
 #include "os_file.h"
 #include "pt_duckdb.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
 #include "test_fixture.h"
@@ -368,7 +368,7 @@ static void test_open_failure_cleanup() {
 
   options.m_flush_interval_ms = 24 * 60 * 60 * 1000;
   options.m_memtable_limit_bytes = 0;
-  options.m_retention_hours = STORE_MAX_RETENTION_HOURS + 1;
+  options.m_retention_hours = STORAGE_MAX_RETENTION_HOURS + 1;
   status = db_open(dir.m_path, &options, &database);
   CHECK(status.code() == DB_INVALID_ARGUMENT);
   CHECK(database == nullptr);
@@ -383,7 +383,7 @@ static void test_open_failure_cleanup() {
   CHECK(database == nullptr && !status.message().empty());
   CHECK(access(dir.file("LOCK").c_str(), F_OK) != 0);
 
-  options.m_partition_duration_hours = STORE_DEFAULT_PARTITION_HOURS;
+  options.m_partition_duration_hours = STORAGE_DEFAULT_PARTITION_HOURS;
   status = db_open(dir.m_path, &options, &database);
   CHECK(status.ok());
   CHECK(database != nullptr && status.message().empty());
@@ -501,12 +501,12 @@ static void reader_main(reader_arg_t *arg) {
 
     batch_seq_t visible = 0;
     memtable::snapshot_t snapshot;
-    snapshot_all(db_test_access::memtable_handle(*arg->m_db), snapshot);
+    db_test_access::memtable_handle(*arg->m_db).pin_snapshot(snapshot);
 
     size_t batches = 0;
 
     for (const schema_ref_t &schema : snapshot_schemas(
-             snapshot, db_test_access::tables_handle(*arg->m_db))) {
+             snapshot, db_test_access::storage_handle(*arg->m_db))) {
       batches += snapshot_batches(snapshot, schema->m_name).size();
     }
 
@@ -540,11 +540,11 @@ static void test_replayed_name_collision() {
 
   db_close(database);
 
-  store *st = nullptr;
-  CHECK(store::open(dir.m_path, 24, &st).ok());
+  storage *st = nullptr;
+  CHECK(storage::open(dir.m_path, 24, &st).ok());
   CHECK(pt_duckdb_exec(st->connection(), "CREATE TABLE MiXeD (v BIGINT)").ok());
 
-  store::destroy(st);
+  storage::destroy(st);
 
   const db_status_t err =
       db_open(dir.m_path, deferred_flush_options(), &database);
@@ -821,19 +821,43 @@ static void test_queued_writes(write_failure_t failure) {
   const ingest_point_t p = point(TEST_BASE_TIME_US, nullptr, 0, &field, 1);
   CHECK(database->write("m", 1, &p, 1).ok());
 
+  REQUIRE(database->create_table("declared", {5, 0}).ok());
   db_cursor *cursor = nullptr;
   CHECK(database->open_cursor("SELECT v FROM m", false, &cursor).ok());
+
+  /* The two followers initialize a declared and a new table in one group. */
+  auto group_published = [&] {
+    std::vector<db_table_info_t> tables;
+    database->collect_tables(tables);
+    bool declared_initialized = false;
+    bool fresh_exists = false;
+    for (const auto &table : tables) {
+      if (table.m_name == "declared") {
+        declared_initialized = table.m_schema != nullptr;
+        CHECK(table.m_partition_duration_hours == 5);
+      } else if (table.m_name == "fresh") {
+        fresh_exists = true;
+        CHECK(table.m_schema != nullptr);
+        CHECK(table.m_partition_duration_hours ==
+              options.m_partition_duration_hours);
+      }
+    }
+    CHECK(tables.size() == (fresh_exists ? 3U : 2U));
+    CHECK(fresh_exists == declared_initialized);
+    return (fresh_exists);
+  };
 
   write_gate_t gate;
   ut_debug_global().set("db.before_wal", [&gate] { pause_write(gate); });
 
-  const size_t count = 5;
+  const char *targets[] = {"m", "declared", "fresh", "m", "m"};
+  const size_t count = std::size(targets);
   std::vector<db_status_t> statuses(count, DB_ERROR);
   std::vector<std::thread> writers;
   std::atomic<size_t> finished{0};
 
   auto write = [&](size_t i) {
-    statuses[i] = database->write("m", 1, &p, 1);
+    statuses[i] = database->write(targets[i], strlen(targets[i]), &p, 1);
     ++finished;
   };
 
@@ -860,19 +884,20 @@ static void test_queued_writes(write_failure_t failure) {
   } while (std::chrono::steady_clock::now() < deadline);
   CHECK(pending.m_live_writes == count + 1 && pending.m_visible_seq == 1);
   CHECK(finished.load() == 0);
+  CHECK(!group_published());
 
-  db_status_t store_failure;
+  db_status_t storage_failure;
 
   if (failure == write_failure_t::WAL) {
     ut_debug_global().arm("wal.sync", DB_IO_ERROR);
   } else if (failure == write_failure_t::STORAGE ||
              failure == write_failure_t::STORAGE_AND_WAL) {
-    ut_debug_global().arm("store.rollback", DB_ERROR);
-    ut_debug_global().arm("store.append", DB_ERROR);
+    ut_debug_global().arm("storage.rollback", DB_ERROR);
+    ut_debug_global().arm("storage.append", DB_ERROR);
 
     db::flush_info_t info;
-    store_failure = database->flush(info);
-    CHECK(store_failure.code() == DB_OUTCOME_UNKNOWN);
+    storage_failure = database->flush(info);
+    CHECK(storage_failure.code() == DB_OUTCOME_UNKNOWN);
     CHECK(finished.load() == 0);
 
     if (failure == write_failure_t::STORAGE_AND_WAL) {
@@ -881,6 +906,10 @@ static void test_queued_writes(write_failure_t failure) {
   }
 
   gate.m_release.set();
+  while (finished.load() != count) {
+    group_published();
+    std::this_thread::yield();
+  }
 
   for (std::thread &writer : writers) {
     writer.join();
@@ -888,6 +917,7 @@ static void test_queued_writes(write_failure_t failure) {
 
   ut_debug_global().clear("db.before_wal");
   CHECK(finished.load() == count);
+  CHECK(group_published() == (failure == write_failure_t::NONE));
 
   if (failure == write_failure_t::NONE) {
     for (size_t i = 0; i < count; ++i) {
@@ -915,7 +945,7 @@ static void test_queued_writes(write_failure_t failure) {
     independently fails later with a different diagnostic. */
     const std::string cause = failure == write_failure_t::WAL
                                   ? statuses[0].message()
-                                  : store_failure.message();
+                                  : storage_failure.message();
 
     for (size_t i = 1; i < count; ++i) {
       CHECK(statuses[i].code() == DB_FENCED);
@@ -956,6 +986,7 @@ static void test_queued_writes(write_failure_t failure) {
 
   CHECK(db_open(dir.m_path, &options, &database).ok());
 
+  CHECK(group_published() == (failure == write_failure_t::NONE));
   db::stats_t restored;
   database->stats(restored);
 
@@ -1153,9 +1184,9 @@ int main(int argc, char **argv) {
       {"write_failure", test_write_failure},
       {"queued_writes/none", [] { test_queued_writes(write_failure_t::NONE); }},
       {"queued_writes/wal", [] { test_queued_writes(write_failure_t::WAL); }},
-      {"queued_writes/store",
+      {"queued_writes/storage",
        [] { test_queued_writes(write_failure_t::STORAGE); }},
-      {"queued_writes/store_and_wal",
+      {"queued_writes/storage_and_wal",
        [] { test_queued_writes(write_failure_t::STORAGE_AND_WAL); }},
 
   };

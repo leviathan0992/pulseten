@@ -22,7 +22,6 @@
 
 #include "os_file.h"
 #include "ut.h"
-#include "wal_recovery.h"
 
 /* ========================== On-disk format ========================== */
 
@@ -189,8 +188,9 @@ db_status_t wal::create_file(batch_seq_t first_seq, os_file_t &file) {
   const std::string path = wal_path(m_dir, wal_file_name(first_seq));
   const std::string init_path = path + ".init";
 
-  /* A leftover init file is from a create that never finished; it was
-  never published under the final name. */
+  /* A leftover init file is either an unpublished create or the second name
+  left when a crash hit between link() and unlink() in the no-replace rename.
+  Removing it is safe in both cases. */
   if (const db_status_t err = os_file_delete_if_exists(init_path.c_str());
       !err.ok()) {
     return (err);
@@ -383,6 +383,192 @@ db_status_t wal::create_first_file(uint64_t wal_id, bool sync) {
   return (DB_SUCCESS);
 }
 
+namespace {
+
+/** Record storage reused through one replay. */
+struct wal_replay_buffer_t final : private ut_noncopyable {
+  ~wal_replay_buffer_t() { free(m_bytes); }
+
+  /** Grow the buffer to at least size bytes. */
+  db_status_t reserve(size_t size);
+
+  unsigned char *m_bytes{nullptr};
+
+  size_t m_capacity{0};
+};
+
+}  // namespace
+
+/** Grow the owned record buffer to at least size bytes.
+@return DB_SUCCESS or DB_OUT_OF_MEMORY */
+db_status_t wal_replay_buffer_t::reserve(size_t size) {
+  if (size <= m_capacity) {
+    return (DB_SUCCESS);
+  }
+
+  unsigned char *p = static_cast<unsigned char *>(realloc(m_bytes, size));
+  if (p == nullptr) {
+    return (DB_OUT_OF_MEMORY);
+  }
+
+  m_bytes = p;
+  m_capacity = size;
+
+  return (DB_SUCCESS);
+}
+
+/** Read a complete record, checking only its framing if already stored.
+@param[out]  valid  true if the requested checks passed
+@return DB_SUCCESS with valid=false for an invalid or incomplete record;
+  I/O and allocation errors are returned unchanged */
+static db_status_t wal_read_record(os_file_t file, uint64_t at, uint64_t avail,
+                                   batch_seq_t expected, bool header_only,
+                                   wal_replay_buffer_t &buffer, bool &valid,
+                                   size_t &len) {
+  valid = false;
+
+  /* An incomplete header ends the valid prefix. */
+  if (avail < WAL_RECORD_HEADER_BYTES) {
+    return (DB_SUCCESS);
+  }
+
+  /* Read the header first to learn the record length. */
+  if (const db_status_t err = buffer.reserve(WAL_RECORD_HEADER_BYTES);
+      !err.ok()) {
+    return (err);
+  }
+
+  if (const db_status_t err =
+          os_file_read(file, buffer.m_bytes, WAL_RECORD_HEADER_BYTES, at);
+      !err.ok()) {
+    return (err);
+  }
+
+  size_t n = 0;
+  batch_seq_t header_seq = 0;
+  if (!wal_decode_record_header(buffer.m_bytes, header_seq, n)) {
+    return (DB_SUCCESS);
+  }
+
+  /* Trust sequence and payload length only after validating the header. */
+  if (header_seq != expected) {
+    return (DB_SUCCESS);
+  }
+
+  if (n > avail - WAL_RECORD_HEADER_BYTES) {
+    return (DB_SUCCESS);
+  }
+
+  if (!header_only) {
+    /* Growing the buffer keeps the checked header; read only the payload. */
+    if (const db_status_t err = buffer.reserve(WAL_RECORD_HEADER_BYTES + n);
+        !err.ok()) {
+      return (err);
+    }
+
+    if (const db_status_t err =
+            os_file_read(file, buffer.m_bytes + WAL_RECORD_HEADER_BYTES, n,
+                         at + WAL_RECORD_HEADER_BYTES);
+        !err.ok()) {
+      return (err);
+    }
+
+    if (!wal_record_crc_valid(buffer.m_bytes, n)) {
+      return (DB_SUCCESS);
+    }
+  }
+
+  len = n;
+  valid = true;
+
+  return (DB_SUCCESS);
+}
+
+/** Scan one file, replay records after stored_seq and locate the valid end. */
+db_status_t wal::replay(os_file_t file, batch_seq_t first_seq, bool is_last,
+                        wal_replay_callback_t apply, void *ctx,
+                        wal_recovery_t &recovery, batch_seq_t stored_seq,
+                        uint64_t expected_id) {
+  recovery = wal_recovery_t();
+
+  /* Check the file header. */
+  uint64_t size = 0;
+  db_status_t err = os_file_size(file, size);
+  if (!err.ok()) {
+    return (err);
+  }
+
+  if (size < WAL_FILE_HEADER_BYTES) {
+    return (DB_CORRUPTION);
+  }
+
+  unsigned char header[WAL_FILE_HEADER_BYTES];
+  err = os_file_read(file, header, sizeof(header), 0);
+  if (!err.ok()) {
+    return (err);
+  }
+
+  batch_seq_t header_first = 0;
+  if (!wal_decode_file_header(header, recovery.m_wal_id, header_first) ||
+      header_first != first_seq ||
+      (expected_id != 0 && recovery.m_wal_id != expected_id)) {
+    return (DB_CORRUPTION);
+  }
+
+  recovery.m_first_seq = first_seq;
+  recovery.m_last_seq = first_seq - 1;
+
+  /* Apply records in order until the first invalid position. */
+  wal_replay_buffer_t buffer;
+  uint64_t at = WAL_FILE_HEADER_BYTES;
+  batch_seq_t expected = first_seq;
+
+  while (at < size) {
+    bool valid = false;
+    size_t len = 0;
+
+    const bool header_only = expected <= stored_seq;
+    err = wal_read_record(file, at, size - at, expected, header_only, buffer,
+                          valid, len);
+
+    /* The valid log ends here; the tail is classified below. */
+    if (!err.ok() || !valid) {
+      break;
+    }
+
+    if (!header_only && apply != nullptr) {
+      err = apply(ctx, expected, buffer.m_bytes + WAL_RECORD_HEADER_BYTES, len);
+      if (!err.ok()) {
+        break;
+      }
+    }
+
+    recovery.m_last_seq = expected;
+    at += WAL_RECORD_HEADER_BYTES + len;
+    ++expected;
+  }
+
+  /* Only records that fit the file were accepted, each after the last. */
+  ut_a(at <= size);
+  ut_a(expected == recovery.m_last_seq + 1);
+
+  if (!err.ok()) {
+    return (err);
+  }
+
+  /* Only the newest file may discard its invalid suffix. */
+  if (at < size && !is_last) {
+    return (db_status_t(
+        DB_CORRUPTION,
+        "invalid WAL record in a closed file at byte " + std::to_string(at)));
+  }
+
+  recovery.m_end_offset = at;
+  recovery.m_tail_bytes = size - at;
+
+  return (DB_SUCCESS);
+}
+
 /** Recover the files in order. On success the newest one is left open in
 the current descriptor with its invalid suffix cut off.
 @param[in]  file_first_seqs  sorted first record sequences of the WAL files
@@ -406,7 +592,10 @@ db_status_t wal::recover_files(const std::vector<batch_seq_t> &file_first_seqs,
 
     /* Each file continues where the previous one ended. */
     if (file_first_seqs[i] != recovery.m_last_seq + 1) {
-      return (DB_CORRUPTION);
+      return (db_status_t(DB_CORRUPTION,
+                          "WAL file " + wal_file_name(file_first_seqs[i]) +
+                              " does not continue from sequence " +
+                              std::to_string(recovery.m_last_seq)));
     }
 
     const std::string path = wal_path(m_dir, wal_file_name(file_first_seqs[i]));
@@ -419,9 +608,9 @@ db_status_t wal::recover_files(const std::vector<batch_seq_t> &file_first_seqs,
 
     wal_recovery_t file_recovery;
     /* The first header fixes the identity when the caller supplied none. */
-    if (const db_status_t err = wal_file_reader(m_file).replay(
-            file_first_seqs[i], is_last, apply, ctx, file_recovery, stored_seq,
-            recovery.m_wal_id);
+    if (const db_status_t err =
+            replay(m_file, file_first_seqs[i], is_last, apply, ctx,
+                   file_recovery, stored_seq, recovery.m_wal_id);
         !err.ok()) {
       return (err.with_context("cannot recover WAL file '" + path + "'"));
     }
@@ -512,7 +701,7 @@ db_status_t wal::open_low(const char *dir, wal_replay_callback_t apply,
     if (required_seq != 0) {
       return (db_status_t(DB_CORRUPTION,
                           "WAL files are missing at stored sequence " +
-                              std::to_string(*stored_seq)));
+                              std::to_string(required_seq)));
     }
 
     if (const db_status_t err = create_first_file(expected_id, sync);
@@ -584,8 +773,22 @@ db_status_t wal::destroy(wal *log) {
   return (err);
 }
 
-/** Delete the closed files that hold only stored records. */
+/** Delete the files that hold only stored records. */
 db_status_t wal::purge(batch_seq_t flushed_seq) {
+  {
+    ut_lock_guard_t io(m_io_mutex);
+
+    /* Close a fully stored active file so the loop below deletes it; an
+    idle database then keeps only a header-only file. */
+    if (m_write_offset > WAL_FILE_HEADER_BYTES &&
+        flushed_seq + 1 == m_next_seq) {
+      if (const db_status_t err = rotate(m_next_seq); !err.ok()) {
+        return (err.with_context("cannot rotate stored WAL file " +
+                                 wal_file_name(m_file_first_seq)));
+      }
+    }
+  }
+
   bool synced = false;
 
   for (;;) {

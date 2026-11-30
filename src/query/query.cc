@@ -25,7 +25,7 @@
 
 #include "db_schema.h"
 #include "pt_duckdb.h"
-#include "store.h"
+#include "storage.h"
 #include "ut.h"
 
 /** Interrupt while retaining the connection's lifetime under the mutex. */
@@ -186,16 +186,6 @@ db_status_t query_registry::restore_error(uint64_t token,
   return (status);
 }
 
-/** Find the snapshot of a registered query.
-@return the snapshot of a running query, or NULL */
-const query_snapshot_t *query_registry::find_by_token(uint64_t token) {
-  std::lock_guard<std::mutex> lock(m_mutex);
-
-  std::map<uint64_t, query_entry_t>::iterator it = m_by_token.find(token);
-
-  return (it != m_by_token.end() ? it->second.m_snapshot : nullptr);
-}
-
 /** Quote a normalized table or column name as an SQL identifier.
 @param[in]  name  normalized SQL identifier; needs no internal escaping
 @return name in double quotes */
@@ -205,9 +195,9 @@ static std::string query_quote_identifier(const std::string &name) {
 
 /** Check whether a time partition overlaps an inclusive time range.
 @param[in]  partition_duration_hours  partition duration in UTC hours
-@param[in]  range           inclusive timestamp range to test
+@param[in]  range                     inclusive timestamp range to test
 @return true if a partition may hold times in a range */
-static bool query_partition_overlaps(const store_partition_t &part,
+static bool query_partition_overlaps(const storage_partition_t &part,
                                      uint32_t partition_duration_hours,
                                      const query_range_t &range) {
   const int64_t first = part.m_start_hour * UT_HOUR_US;
@@ -219,7 +209,7 @@ static bool query_partition_overlaps(const store_partition_t &part,
 }
 
 /** Build a table source from stored partitions and visible memtable batches. */
-std::string query_build_scan_sql(uint64_t token, const std::string &name,
+std::string query_build_scan_sql(const std::string &name,
                                  const query_table_t &table,
                                  const query_range_t &range) {
   const std::vector<schema_column_t> &cols = table.m_schema.m_columns;
@@ -233,7 +223,7 @@ std::string query_build_scan_sql(uint64_t token, const std::string &name,
   /* One branch per partition the range overlaps. Columns added after the
   partition's rows were written read as NULL. */
   for (size_t p = 0; p < table.m_partitions.size(); ++p) {
-    const store_partition_t &part = table.m_partitions[p];
+    const storage_partition_t &part = table.m_partitions[p];
 
     if (!query_partition_overlaps(part, table.m_partition_duration_hours,
                                   visible)) {
@@ -287,8 +277,8 @@ std::string query_build_scan_sql(uint64_t token, const std::string &name,
       sql += (c > 0 ? ", " : "") + query_quote_identifier(cols[c].m_name);
     }
 
-    sql += " FROM " QUERY_MEMTABLE_SCAN_NAME "(" + std::to_string(token) +
-           ", " + pt_duckdb_literal(name) + ")";
+    sql +=
+        " FROM " QUERY_MEMTABLE_SCAN_NAME "(" + pt_duckdb_literal(name) + ")";
     if (table.m_cutoff_us != INT64_MIN) {
       sql += " WHERE " + query_quote_identifier(cols[0].m_name) +
              " >= " + ut_timestamp_literal(table.m_cutoff_us);
@@ -729,6 +719,7 @@ db_status_t query_cursor::fetch(query_rows_t &rows) {
 
   if (m_status) {
     rows.clear();
+
     return (*m_status);
   }
 
@@ -740,6 +731,7 @@ db_status_t query_cursor::fetch(query_rows_t &rows) {
 
     if (!ok) {
       rows.clear();
+
       return (fail_from_result());
     }
   }

@@ -13,62 +13,19 @@
 
 #include <chrono>
 #include <mutex>
-#include <shared_mutex>
 #include <utility>
 
-#include "db.h"
 #include "ingest.h"
 #include "memtable.h"
 #include "query.h"
+#include "storage.h"
 #include "ut.h"
 
-/** Find under a shared cache lock, or insert after an exclusive recheck. */
-db_status_t db_tables::find_or_create(const std::string &name, db_table *&out) {
-  out = find(name);
-  if (out != nullptr) {
-    return (DB_SUCCESS);
-  }
-
-  std::unique_lock<ut_shared_mutex_t> lock(m_mutex);
-  auto it = m_entries.find(name);
-  if (it == m_entries.end()) {
-    std::unique_ptr<db_table> table(ut_new<db_table>());
-    if (table == nullptr) {
-      return (DB_OUT_OF_MEMORY);
-    }
-
-    it = m_entries.emplace(name, std::move(table)).first;
-  }
-
-  out = it->second.get();
-
-  return (DB_SUCCESS);
-}
-
-/** Read an entry while protecting the cache structure, not its contents. */
-db_table *db_tables::find(const std::string &name) const {
-  std::shared_lock<ut_shared_mutex_t> lock(m_mutex);
-  const auto it = m_entries.find(name);
-
-  return (it == m_entries.end() ? nullptr : it->second.get());
-}
-
-/** Retain slot identities without holding the directory across other locks. */
-void db_tables::collect_entries(
-    std::vector<std::pair<std::string, db_table *>> &entries) const {
-  entries.clear();
-  std::shared_lock<ut_shared_mutex_t> lock(m_mutex);
-  entries.reserve(m_entries.size());
-  for (const auto &[name, table] : m_entries) {
-    entries.emplace_back(name, table.get());
-  }
-}
-
 /** Acquire and retain one mode; check database failure outside lock state. */
-db_status_t db_table_lock::acquire(db &database, db_table &table,
-                                   db_table_lock_mode_t mode,
-                                   const query_cancel *cancel,
-                                   uint32_t timeout_ms) {
+db_status_t db_table_lock_guard::acquire(storage *st, db_table &table,
+                                         db_table_lock_mode_t mode,
+                                         const query_cancel *cancel,
+                                         uint32_t timeout_ms) {
   ut_a(m_table == nullptr);
 
   db_status_t err;
@@ -80,7 +37,7 @@ db_status_t db_table_lock::acquire(db &database, db_table &table,
     if (cancel != nullptr && cancel->requested()) {
       err = DB_INTERRUPTED;
     } else {
-      err = database.status();
+      err = st->status();
     }
 
     if (err.ok() && timeout_ms != 0 &&
@@ -94,28 +51,43 @@ db_status_t db_table_lock::acquire(db &database, db_table &table,
   };
 
   const bool acquired = mode == db_table_lock_mode_t::EXCLUSIVE
-                            ? table.m_lock.lock_while(allowed)
-                            : table.m_lock.lock_shared_while(allowed);
+                            ? table.m_table_lock.lock_while(allowed)
+                            : table.m_table_lock.lock_shared_while(allowed);
   ut_a(acquired == err.ok());
 
   if (acquired) {
     m_table = &table;
     m_mode = mode;
+  } else {
+    release();
   }
 
   return (err);
 }
 
-/** Release exactly the mode this guard acquired. */
-void db_table_lock::release() {
+/** Release exactly the mode this guard acquired, then its slot claim. */
+void db_table_lock_guard::release() {
+  unlock_mode();
+
+  if (m_storage != nullptr) {
+    m_storage->release_table_slot(*m_slot_name);
+    m_storage = nullptr;
+    m_slot_name = nullptr;
+  }
+
+  return;
+}
+
+/** Unlock the held mode but keep the slot claim, so an upgrade can reuse it. */
+void db_table_lock_guard::unlock_mode() {
   if (m_table == nullptr) {
     return;
   }
 
   if (m_mode == db_table_lock_mode_t::EXCLUSIVE) {
-    m_table->m_lock.unlock();
+    m_table->m_table_lock.unlock();
   } else {
-    m_table->m_lock.unlock_shared();
+    m_table->m_table_lock.unlock_shared();
   }
 
   m_table = nullptr;
@@ -196,6 +168,7 @@ db_status_t db_table::prepare_schema(const ingest_plan_t &plan,
 
   if (plan.m_new_columns.empty()) {
     out = std::move(current);
+
     return (DB_SUCCESS);
   }
 
@@ -216,23 +189,23 @@ db_status_t db_table::prepare_schema(const ingest_plan_t &plan,
   return (DB_SUCCESS);
 }
 
-/** Register an immutable version before making it current. */
-void db_table::publish_schema(schema_ref_t schema) {
+/** Retain the version needed to interpret batches after they become visible. */
+void db_table::register_schema(schema_ref_t schema) {
   ut_a(schema != nullptr);
-
-  if (this->schema() == schema) {
-    return;
-  }
 
   const schema_version_t version =
       static_cast<schema_version_t>(schema->m_columns.size());
   ut_a(version > 0 && version <= SCHEMA_MAX_COLUMNS);
 
   std::lock_guard<std::mutex> lock(m_schema_mutex);
-  const auto [it, inserted] = m_versions.emplace(version, schema);
-  ut_a(inserted || it->second == schema);
+  const bool inserted = m_versions.emplace(version, std::move(schema)).second;
+  ut_a(inserted);
+}
 
-  std::atomic_store(&m_schema, std::move(schema));
+void db_table::publish_latest_schema() {
+  std::lock_guard<std::mutex> lock(m_schema_mutex);
+  ut_a(!m_versions.empty());
+  std::atomic_store(&m_latest_schema, m_versions.rbegin()->second);
 }
 
 /** Retain a schema version, or return NULL if it is unknown. */
@@ -243,56 +216,7 @@ schema_ref_t db_table::schema(schema_version_t version) const {
   return (found == m_versions.end() ? nullptr : found->second);
 }
 
-/** Reserve a persisted name without inventing a schema. */
-db_status_t db_tables::restore_declared(const std::string &name) {
-  db_table *table = nullptr;
-  if (const db_status_t err = find_or_create(name, table); !err.ok()) {
-    return (err);
-  }
-
-  if (table->exists()) {
-    return (DB_CORRUPTION);
-  }
-
-  table->m_declared.store(true);
-
-  return (DB_SUCCESS);
-}
-
-/** Include declarations while excluding unused slots from failed writes. */
-void db_tables::collect_names(std::set<std::string> &names) const {
-  names.clear();
-  std::shared_lock<ut_shared_mutex_t> lock(m_mutex);
-  for (const auto &[name, table] : m_entries) {
-    if (table->exists()) {
-      names.insert(name);
-    }
-  }
-}
-
-/** Install a recovered schema in an empty table entry. */
-db_status_t db_tables::restore_schema(const schema_t &schema) {
-  db_table *table = nullptr;
-  if (const db_status_t err = find_or_create(schema.m_name, table); !err.ok()) {
-    return (err);
-  }
-
-  if (table->schema() != nullptr) {
-    return (DB_CORRUPTION);
-  }
-
-  schema_t *copy = ut_new<schema_t>(schema);
-  if (copy == nullptr) {
-    return (DB_OUT_OF_MEMORY);
-  }
-
-  table->publish_schema(schema_ref_t(copy));
-
-  return (DB_SUCCESS);
-}
-
-/** Reserve a batch before publishing its prepared schema version. */
-db_status_t db_table::reserve_write(memtable &mt, batch_seq_t seq,
+db_status_t db_table::reserve_write(memtable *mt, batch_seq_t seq,
                                     ingest_plan_t &plan) {
   schema_ref_t schema;
   if (const db_status_t err = prepare_schema(plan, schema); !err.ok()) {
@@ -301,12 +225,12 @@ db_status_t db_table::reserve_write(memtable &mt, batch_seq_t seq,
 
   plan.m_batch.m_schema_version =
       static_cast<schema_version_t>(schema->m_columns.size());
-  if (const db_status_t err = mt.reserve(seq, plan.m_batch); !err.ok()) {
+  if (const db_status_t err = mt->reserve(seq, plan.m_batch); !err.ok()) {
     return (err);
   }
 
   if (!plan.m_new_columns.empty()) {
-    publish_schema(std::move(schema));
+    register_schema(std::move(schema));
   }
 
   return (DB_SUCCESS);

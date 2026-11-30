@@ -28,48 +28,47 @@
 #include "db_table.h"
 #include "test_db.h"
 #include "test_db_access.h"
-#include "test_db_tables_access.h"
 #include "test_fixture.h"
 #include "test_point.h"
-#include "test_store.h"
+#include "test_storage.h"
+#include "test_storage_access.h"
 #include "test_util.h"
 #include "ut.h"
 
 /** One guard releases the right mode across reuse and scope exit. */
 static void test_table_lock_guard() {
-  db database;
+  storage st;
   db_table table;
 
   {
-    db_table_lock lock;
-    CHECK(lock.acquire(database, table, db_table_lock_mode_t::SHARED).ok());
-    CHECK(lock.holds(&table));
+    db_table_lock_guard lock;
+    CHECK(lock.acquire(&st, table, db_table_lock_mode_t::SHARED).ok());
+    CHECK(lock.holds(table));
     CHECK(!lock.exclusive());
 
     {
-      db_table_lock reader;
-      CHECK(reader.acquire(database, table, db_table_lock_mode_t::SHARED).ok());
+      db_table_lock_guard reader;
+      CHECK(reader.acquire(&st, table, db_table_lock_mode_t::SHARED).ok());
     }
 
-    CHECK(!db_tables_test_access::lock(table).try_lock());
+    CHECK(!storage_test_access::lock(table).try_lock());
 
     lock.release();
     lock.release();
-    CHECK(!lock.holds(&table));
-    CHECK(lock.acquire(database, table, db_table_lock_mode_t::EXCLUSIVE).ok());
+    CHECK(!lock.holds(table));
+    CHECK(lock.acquire(&st, table, db_table_lock_mode_t::EXCLUSIVE).ok());
     CHECK(lock.exclusive());
-    CHECK(!db_tables_test_access::lock(table).try_lock_shared());
+    CHECK(!storage_test_access::lock(table).try_lock_shared());
   }
 
-  db_table_lock reader;
-  CHECK(reader.acquire(database, table, db_table_lock_mode_t::SHARED).ok());
+  db_table_lock_guard reader;
+  CHECK(reader.acquire(&st, table, db_table_lock_mode_t::SHARED).ok());
 
   reader.release();
 
   {
-    db_table_lock writer;
-    CHECK(
-        writer.acquire(database, table, db_table_lock_mode_t::EXCLUSIVE).ok());
+    db_table_lock_guard writer;
+    CHECK(writer.acquire(&st, table, db_table_lock_mode_t::EXCLUSIVE).ok());
   }
 
   return;
@@ -77,7 +76,7 @@ static void test_table_lock_guard() {
 
 /** First users converge on one object; later insertions never invalidate it. */
 static void test_concurrent_creation() {
-  db_tables tables;
+  storage tables;
   const size_t workers = 16;
   std::vector<db_table *> results(workers, nullptr);
   std::vector<std::thread> threads;
@@ -89,14 +88,15 @@ static void test_concurrent_creation() {
         std::this_thread::yield();
       }
 
-      if (!tables.find_or_create("cpu", results[i]).ok()) {
+      if (!storage_test_access::find_or_create_table(tables, "cpu", results[i])
+               .ok()) {
         return;
       }
 
       for (size_t n = 0; n < 100; ++n) {
         db_table *table = nullptr;
-        if (!tables
-                 .find_or_create("table_" + std::to_string(i * 100 + n), table)
+        if (!storage_test_access::find_or_create_table(
+                 tables, "table_" + std::to_string(i * 100 + n), table)
                  .ok()) {
           results[i] = nullptr;
 
@@ -118,23 +118,26 @@ static void test_concurrent_creation() {
     CHECK(table == results[0]);
   }
 
-  CHECK(tables.find("cpu") == results[0]);
-  CHECK(db_tables_test_access::size(tables) == workers * 100 + 1);
+  CHECK(tables.find_table("cpu") == results[0]);
+  CHECK(storage_test_access::table_slot_count(tables) == workers * 100 + 1);
 
   return;
 }
 
 /** A busy table does not prevent lookup of its stable cache entry. */
 static void test_shared_lookup() {
-  db_tables tables;
+  storage tables;
   db_table *original = nullptr;
-  CHECK(tables.find_or_create("cpu", original).ok());
+  CHECK(
+      storage_test_access::find_or_create_table(tables, "cpu", original).ok());
 
   std::atomic<bool> done{false};
   db_table *found = nullptr;
 
-  std::unique_lock<ut_rwlock> held(db_tables_test_access::lock(*original));
-  std::thread lookup([&] { done = tables.find_or_create("cpu", found).ok(); });
+  std::unique_lock<ut_rwlock> held(storage_test_access::lock(*original));
+  std::thread lookup([&] {
+    done = storage_test_access::find_or_create_table(tables, "cpu", found).ok();
+  });
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
 
@@ -153,18 +156,20 @@ static void test_shared_lookup() {
 
 /** Empty slots remain stable and can later receive a time-series schema. */
 static void test_slot_lifetime() {
-  db_tables tables;
+  storage tables;
   db_table *first = nullptr;
-  CHECK(tables.find_or_create("first", first).ok());
+  CHECK(storage_test_access::find_or_create_table(tables, "first", first).ok());
   CHECK(first->schema() == nullptr);
 
   for (size_t i = 0; i < 1000; ++i) {
     db_table *other = nullptr;
-    CHECK(tables.find_or_create("slot_" + std::to_string(i), other).ok());
+    CHECK(storage_test_access::find_or_create_table(
+              tables, "slot_" + std::to_string(i), other)
+              .ok());
   }
 
   db_table *again = nullptr;
-  CHECK(tables.find_or_create("first", again).ok());
+  CHECK(storage_test_access::find_or_create_table(tables, "first", again).ok());
   CHECK(again == first);
 
   schema_t schema;
@@ -175,9 +180,9 @@ static void test_slot_lifetime() {
   time.m_column_type = column_type_t::TIME;
   time.m_data_type = data_type_t::TIMESTAMP;
   schema.m_columns.push_back(time);
-  first->publish_schema(std::make_shared<schema_t>(schema));
-  CHECK(tables.find("first")->schema()->m_name == "first");
-  CHECK(db_tables_test_access::size(tables) == 1001);
+  CHECK(storage_test_access::restore_schema(tables, schema).ok());
+  CHECK(tables.find_table("first")->schema()->m_name == "first");
+  CHECK(storage_test_access::table_slot_count(tables) == 1001);
 
   return;
 }
@@ -185,7 +190,8 @@ static void test_slot_lifetime() {
 /** Versions survive batch reclamation, and replay reconstructs their identities
 without storing process-local identifiers in the WAL. */
 static void test_schema_versions() {
-  db_tables tables;
+  constexpr uint32_t partition_hours = STORAGE_DEFAULT_PARTITION_HOURS;
+  storage tables;
   memtable *mt = nullptr;
   CHECK(memtable::create(0, 0, &mt).ok());
 
@@ -197,8 +203,10 @@ static void test_schema_versions() {
 
   ingest_plan_t replay_first = plan;
   db_table *table = nullptr;
-  REQUIRE(tables.find_or_create("m", table).ok());
-  CHECK(table->reserve_write(*mt, 1, plan).ok());
+  REQUIRE(storage_test_access::find_or_create_table(tables, "m", table).ok());
+  CHECK(storage_test_access::restore_write(tables, *table, mt, 1, plan,
+                                           partition_hours)
+            .ok());
 
   mt->publish(1);
 
@@ -211,7 +219,9 @@ static void test_schema_versions() {
   CHECK(plan_for(v2.get(), "m", &point2, 1, plan).ok());
 
   ingest_plan_t replay_second = plan;
-  CHECK(table->reserve_write(*mt, 2, plan).ok());
+  CHECK(storage_test_access::restore_write(tables, *table, mt, 2, plan,
+                                           partition_hours)
+            .ok());
 
   mt->publish(2);
   CHECK(table->schema(2) == v2);
@@ -225,17 +235,24 @@ static void test_schema_versions() {
 
   mt->retire(2);
   CHECK(table->schema(2) == v2);
-  CHECK(table->reserve_write(*mt, 3, replay_first).code() == DB_CORRUPTION);
+  CHECK(storage_test_access::restore_write(tables, *table, mt, 3, replay_first,
+                                           partition_hours)
+            .code() == DB_CORRUPTION);
   CHECK(table->schema() == table->schema(3));
 
   memtable::destroy(mt);
 
-  db_tables recovered;
+  storage recovered;
   CHECK(memtable::create(0, 0, &mt).ok());
   db_table *restored = nullptr;
-  REQUIRE(recovered.find_or_create("m", restored).ok());
-  CHECK(restored->reserve_write(*mt, 1, replay_first).ok());
-  CHECK(restored->reserve_write(*mt, 2, replay_second).ok());
+  REQUIRE(
+      storage_test_access::find_or_create_table(recovered, "m", restored).ok());
+  CHECK(storage_test_access::restore_write(recovered, *restored, mt, 1,
+                                           replay_first, partition_hours)
+            .ok());
+  CHECK(storage_test_access::restore_write(recovered, *restored, mt, 2,
+                                           replay_second, partition_hours)
+            .ok());
   CHECK(restored->schema(2)->m_columns[1].m_name == "a");
   CHECK(restored->schema(3)->m_columns[2].m_name == "b");
 
@@ -246,53 +263,52 @@ static void test_schema_versions() {
 threads. */
 static void test_table_lock_modes() {
   db_table table;
-  db_tables_test_access::lock(table).lock_shared();
+  storage_test_access::lock(table).lock_shared();
 
   bool shared = false;
   bool exclusive = true;
 
   std::thread reader([&] {
-    shared = db_tables_test_access::lock(table).try_lock_shared();
+    shared = storage_test_access::lock(table).try_lock_shared();
     if (shared) {
-      db_tables_test_access::lock(table).unlock_shared();
+      storage_test_access::lock(table).unlock_shared();
     }
 
-    exclusive = db_tables_test_access::lock(table).try_lock();
+    exclusive = storage_test_access::lock(table).try_lock();
     if (exclusive) {
-      db_tables_test_access::lock(table).unlock();
+      storage_test_access::lock(table).unlock();
     }
   });
 
   reader.join();
   CHECK(shared && !exclusive);
 
-  std::thread closer(
-      [&] { db_tables_test_access::lock(table).unlock_shared(); });
+  std::thread closer([&] { storage_test_access::lock(table).unlock_shared(); });
   closer.join();
-  CHECK(db_tables_test_access::lock(table).try_lock());
+  CHECK(storage_test_access::lock(table).try_lock());
 
   bool blocked = false;
 
   std::thread other([&] {
-    const bool read = db_tables_test_access::lock(table).try_lock_shared();
+    const bool read = storage_test_access::lock(table).try_lock_shared();
     if (read) {
-      db_tables_test_access::lock(table).unlock_shared();
+      storage_test_access::lock(table).unlock_shared();
     }
 
-    const bool write = db_tables_test_access::lock(table).try_lock();
+    const bool write = storage_test_access::lock(table).try_lock();
     if (write) {
-      db_tables_test_access::lock(table).unlock();
+      storage_test_access::lock(table).unlock();
     }
 
     blocked = !read && !write;
-    db_tables_test_access::lock(table).unlock();
+    storage_test_access::lock(table).unlock();
   });
 
   other.join();
   CHECK(blocked);
-  CHECK(db_tables_test_access::lock(table).try_lock_shared());
+  CHECK(storage_test_access::lock(table).try_lock_shared());
 
-  db_tables_test_access::lock(table).unlock_shared();
+  storage_test_access::lock(table).unlock_shared();
 
   return;
 }
@@ -300,20 +316,20 @@ static void test_table_lock_modes() {
 /** A queued writer excludes later readers until it has completed. */
 static void test_writer_progress() {
   db_table table;
-  db_tables_test_access::lock(table).lock_shared();
+  storage_test_access::lock(table).lock_shared();
 
   std::atomic<bool> entered{false};
   std::atomic<bool> finish{false};
 
   std::thread writer([&] {
-    db_tables_test_access::lock(table).lock();
+    storage_test_access::lock(table).lock();
     entered = true;
 
     while (!finish.load()) {
       std::this_thread::yield();
     }
 
-    db_tables_test_access::lock(table).unlock();
+    storage_test_access::lock(table).unlock();
   });
 
   bool queued = false;
@@ -321,12 +337,12 @@ static void test_writer_progress() {
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
 
   while (std::chrono::steady_clock::now() < deadline) {
-    if (!db_tables_test_access::lock(table).try_lock_shared()) {
+    if (!storage_test_access::lock(table).try_lock_shared()) {
       queued = true;
       break;
     }
 
-    db_tables_test_access::lock(table).unlock_shared();
+    storage_test_access::lock(table).unlock_shared();
 
     std::this_thread::yield();
   }
@@ -334,7 +350,7 @@ static void test_writer_progress() {
   CHECK(queued);
   CHECK(!entered.load());
 
-  db_tables_test_access::lock(table).unlock_shared();
+  storage_test_access::lock(table).unlock_shared();
 
   while (!entered.load() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
@@ -343,18 +359,18 @@ static void test_writer_progress() {
   CHECK(entered.load());
 
   const bool unexpected_reader =
-      db_tables_test_access::lock(table).try_lock_shared();
+      storage_test_access::lock(table).try_lock_shared();
   CHECK(!unexpected_reader);
 
   if (unexpected_reader) {
-    db_tables_test_access::lock(table).unlock_shared();
+    storage_test_access::lock(table).unlock_shared();
   }
 
   finish = true;
   writer.join();
-  CHECK(db_tables_test_access::lock(table).try_lock_shared());
+  CHECK(storage_test_access::lock(table).try_lock_shared());
 
-  db_tables_test_access::lock(table).unlock_shared();
+  storage_test_access::lock(table).unlock_shared();
 
   return;
 }
@@ -366,11 +382,11 @@ static bool wait_for_schema_writer(db_table &table,
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
 
   while (!done.load() && std::chrono::steady_clock::now() < deadline) {
-    if (!db_tables_test_access::lock(table).try_lock_shared()) {
+    if (!storage_test_access::lock(table).try_lock_shared()) {
       return (true);
     }
 
-    db_tables_test_access::lock(table).unlock_shared();
+    storage_test_access::lock(table).unlock_shared();
 
     std::this_thread::yield();
   }
@@ -394,7 +410,8 @@ static void test_write_lock_modes() {
   CHECK(database->open_cursor("SELECT id FROM k", false, &cursor).ok());
   CHECK(write_id(*database, 2).ok());
 
-  db_table *table = db_test_access::tables_handle(*database).find("k");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "k");
   CHECK(table != nullptr);
 
   const schema_ref_t schema = table->schema();
@@ -467,11 +484,11 @@ static void test_creation_lock() {
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
 
   db_table *table = nullptr;
-  CHECK(db_test_access::tables_handle(*database)
-            .find_or_create("created", table)
+  CHECK(storage_test_access::find_or_create_table(
+            db_test_access::storage_handle(*database), "created", table)
             .ok());
 
-  std::shared_lock<ut_rwlock> held(db_tables_test_access::lock(*table));
+  std::shared_lock<ut_rwlock> held(storage_test_access::lock(*table));
   const size_t count = 4;
   std::vector<db_status_t> statuses(count, DB_ERROR);
   std::vector<std::thread> writers;
@@ -578,11 +595,12 @@ static void test_failed_schema_write(bool fail_before_wait) {
   });
 
   if (!fail_before_wait) {
-    db_table *table = db_test_access::tables_handle(*database).find("m");
+    db_table *table = storage_test_access::find_table_slot(
+        db_test_access::storage_handle(*database), "m");
     CHECK(wait_for_schema_writer(*table, done));
 
-    ut_debug_global().arm("store.rollback", DB_ERROR);
-    ut_debug_global().arm("store.append", DB_ERROR);
+    ut_debug_global().arm("storage.rollback", DB_ERROR);
+    ut_debug_global().arm("storage.append", DB_ERROR);
 
     db::flush_info_t info;
     CHECK(database->flush(info).code() == DB_OUTCOME_UNKNOWN);
@@ -599,27 +617,28 @@ static void test_failed_schema_write(bool fail_before_wait) {
   writer.join();
   CHECK(result.code() == DB_FENCED);
 
-  db_table *table = db_test_access::tables_handle(*database).find("m");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "m");
 
   for (const bool exclusive : {false, true}) {
-    db_table_lock lock;
+    db_table_lock_guard lock;
     const db_status_t rejected =
-        lock.acquire(*database, *table,
+        lock.acquire(&db_test_access::storage_handle(*database), *table,
                      exclusive ? db_table_lock_mode_t::EXCLUSIVE
                                : db_table_lock_mode_t::SHARED);
     CHECK(rejected.code() == DB_FENCED);
     CHECK(rejected.message() == result.message());
-    CHECK(!lock.holds(table));
+    CHECK(!lock.holds(*table));
     CHECK(!lock.exclusive());
 
     lock.release();
   }
 
-  const bool reusable = db_tables_test_access::lock(*table).try_lock();
+  const bool reusable = storage_test_access::lock(*table).try_lock();
   CHECK(reusable);
 
   if (reusable) {
-    db_tables_test_access::lock(*table).unlock();
+    storage_test_access::lock(*table).unlock();
   }
 
   db_close(database);
@@ -728,8 +747,8 @@ static void test_mixed_snapshot_publication(bool stored, bool fail_wal) {
     }));
     CHECK(!writer_finished.wait_for(std::chrono::milliseconds(30)));
 
-    db::stats_t current;
-    database->stats(current);
+    memtable::stats_t current;
+    db_test_access::memtable_handle(*database).stats(current);
     CHECK_EQ(current.m_visible_seq, 1);
   }
 
@@ -787,7 +806,8 @@ static void test_query_lock_order() {
 
   CHECK(write_table_value(*database, "b", "v").ok());
 
-  db_table *b = db_test_access::tables_handle(*database).find("b");
+  db_table *b = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "b");
 
   std::atomic<bool> snapshot_waiting{false};
   ut_event_t resume_snapshot;
@@ -820,7 +840,8 @@ static void test_query_lock_order() {
   creator.join();
   CHECK(created.ok());
 
-  db_table *a = db_test_access::tables_handle(*database).find("a");
+  db_table *a = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "a");
 
   std::thread write_b([&] {
     statuses[2] = write_table_value(*database, "b", "extra");
@@ -836,11 +857,11 @@ static void test_query_lock_order() {
   });
 
   require_progress(wait_for_state([&] {
-    if (!db_tables_test_access::lock(*a).try_lock()) {
+    if (!storage_test_access::lock(*a).try_lock()) {
       return (true);
     }
 
-    db_tables_test_access::lock(*a).unlock();
+    storage_test_access::lock(*a).unlock();
 
     return (false);
   }));
@@ -882,9 +903,9 @@ static void test_cancelled_table_wait(bool exclusive) {
   db_table table;
 
   if (exclusive) {
-    db_tables_test_access::lock(table).lock_shared();
+    storage_test_access::lock(table).lock_shared();
   } else {
-    db_tables_test_access::lock(table).lock();
+    storage_test_access::lock(table).lock();
   }
 
   std::atomic<bool> allowed{true};
@@ -894,9 +915,9 @@ static void test_cancelled_table_wait(bool exclusive) {
 
   std::thread waiter([&] {
     auto keep_waiting = [&] {
-      const bool shared = db_tables_test_access::lock(table).try_lock_shared();
+      const bool shared = storage_test_access::lock(table).try_lock_shared();
       if (shared) {
-        db_tables_test_access::lock(table).unlock_shared();
+        storage_test_access::lock(table).unlock_shared();
       }
 
       ++checks;
@@ -904,16 +925,16 @@ static void test_cancelled_table_wait(bool exclusive) {
       return (allowed.load());
     };
 
-    acquired = exclusive
-                   ? db_tables_test_access::lock(table).lock_while(keep_waiting)
-                   : db_tables_test_access::lock(table).lock_shared_while(
-                         keep_waiting);
+    acquired =
+        exclusive
+            ? storage_test_access::lock(table).lock_while(keep_waiting)
+            : storage_test_access::lock(table).lock_shared_while(keep_waiting);
 
     if (acquired) {
       if (exclusive) {
-        db_tables_test_access::lock(table).unlock();
+        storage_test_access::lock(table).unlock();
       } else {
-        db_tables_test_access::lock(table).unlock_shared();
+        storage_test_access::lock(table).unlock_shared();
       }
     }
 
@@ -923,11 +944,11 @@ static void test_cancelled_table_wait(bool exclusive) {
   require_progress(wait_for_state([&] { return (checks.load() >= 2); }));
 
   if (exclusive) {
-    const bool bypassed = db_tables_test_access::lock(table).try_lock_shared();
+    const bool bypassed = storage_test_access::lock(table).try_lock_shared();
     CHECK(!bypassed);
 
     if (bypassed) {
-      db_tables_test_access::lock(table).unlock_shared();
+      storage_test_access::lock(table).unlock_shared();
     }
   }
 
@@ -937,30 +958,30 @@ static void test_cancelled_table_wait(bool exclusive) {
   CHECK(!acquired);
 
   if (exclusive) {
-    const bool released = db_tables_test_access::lock(table).try_lock_shared();
+    const bool released = storage_test_access::lock(table).try_lock_shared();
     CHECK(released);
 
     if (released) {
-      db_tables_test_access::lock(table).unlock_shared();
+      storage_test_access::lock(table).unlock_shared();
     }
 
-    db_tables_test_access::lock(table).unlock_shared();
+    storage_test_access::lock(table).unlock_shared();
   } else {
-    db_tables_test_access::lock(table).unlock();
+    storage_test_access::lock(table).unlock();
   }
 
-  const bool reusable = db_tables_test_access::lock(table).try_lock();
+  const bool reusable = storage_test_access::lock(table).try_lock();
   CHECK(reusable);
 
   if (reusable) {
-    db_tables_test_access::lock(table).unlock();
+    storage_test_access::lock(table).unlock();
   }
 
   return;
 }
 
-/** Table-lock waits can be cancelled immediately. Snapshot-lock waits finish
-acquiring the lock before the query reports cancellation. */
+/** Table and snapshot waits both end on cancellation while the blocker still
+holds its lock. */
 static void test_cancelled_query_open(bool snapshot_wait) {
   test_dir_t dir;
   db *database = nullptr;
@@ -968,12 +989,15 @@ static void test_cancelled_query_open(bool snapshot_wait) {
 
   CHECK(write_table_value(*database, "m", "v").ok());
 
-  db_table *table = db_test_access::tables_handle(*database).find("m");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "m");
+  std::unique_lock<ut_shared_mutex_t> storage_write;
 
   if (snapshot_wait) {
-    db_test_access::snapshot_mutex(*database).lock();
+    storage_write = storage_test_access::lock_snapshot(
+        db_test_access::storage_handle(*database));
   } else {
-    db_tables_test_access::lock(*table).lock();
+    storage_test_access::lock(*table).lock();
   }
 
   query_cancel cancel;
@@ -995,17 +1019,11 @@ static void test_cancelled_query_open(bool snapshot_wait) {
   CHECK(!done.load());
 
   cancel.request();
-
+  CHECK(test_wait_for_worker(done));
   if (snapshot_wait) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    CHECK(!done.load());
-
-    db_test_access::snapshot_mutex(*database).unlock();
-    CHECK(test_wait_for_worker(done));
+    storage_write.unlock();
   } else {
-    CHECK(test_wait_for_worker(done));
-
-    db_tables_test_access::lock(*table).unlock();
+    storage_test_access::lock(*table).unlock();
   }
 
   reader.join();
@@ -1036,7 +1054,8 @@ static void test_cursor_write_timeout() {
   db_cursor *cursor = nullptr;
   CHECK(database->open_cursor("SELECT id FROM k", false, &cursor).ok());
 
-  db_table *table = db_test_access::tables_handle(*database).find("k");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "k");
   const schema_ref_t before = table->schema();
   const ingest_field_t field = field_int("extra", 30);
   const ingest_point_t p = point(TEST_BASE_TIME_US, nullptr, 0, &field, 1);
@@ -1072,20 +1091,20 @@ static void test_cursor_write_timeout() {
 
 /** Both lock modes leave an empty guard when their wait expires. */
 static void test_table_lock_timeout() {
-  db database;
+  storage st;
   db_table table;
-  db_table_lock holder;
-  CHECK(holder.acquire(database, table, db_table_lock_mode_t::EXCLUSIVE).ok());
+  db_table_lock_guard holder;
+  CHECK(holder.acquire(&st, table, db_table_lock_mode_t::EXCLUSIVE).ok());
   for (const auto mode :
        {db_table_lock_mode_t::SHARED, db_table_lock_mode_t::EXCLUSIVE}) {
-    db_table_lock waiter;
-    CHECK(waiter.acquire(database, table, mode, nullptr, 10).code() ==
+    db_table_lock_guard waiter;
+    CHECK(waiter.acquire(&st, table, mode, nullptr, 10).code() ==
           DB_LOCK_TIMEOUT);
     CHECK(waiter.table() == nullptr);
   }
 
   holder.release();
-  CHECK(holder.acquire(database, table, db_table_lock_mode_t::SHARED).ok());
+  CHECK(holder.acquire(&st, table, db_table_lock_mode_t::SHARED).ok());
 
   return;
 }
@@ -1109,16 +1128,189 @@ static db_status_t write_declared(db &database, const char *name,
   return (database.write(name, strlen(name), &p, 1));
 }
 
+/** A reserved column becomes visible with its WAL group, including on replay.
+ */
+static void test_schema_publication(bool fail_wal) {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db::options_t options = daily_partition_options();
+  options.m_wal_file_size_bytes = 64;  // Rotate before the second write.
+  db *database = open_declarations(dir, options);
+  REQUIRE(write_table_value(*database, "m", "a").ok());
+
+  auto check_columns = [&](bool extended) {
+    std::vector<db_table_info_t> tables;
+    database->collect_tables(tables);
+    REQUIRE(tables.size() == 1 && tables[0].m_schema != nullptr);
+    const auto &columns = tables[0].m_schema->m_columns;
+    REQUIRE(columns.size() == (extended ? 3U : 2U));
+    CHECK(columns.back().m_name == (extended ? "b" : "a"));
+  };
+
+  ut_event_t reserved, resume;
+  ut_debug_global().set(
+      "db.before_wal",
+      [&] {
+        reserved.set();
+        resume.wait();
+      },
+      1);
+  db_status_t written;
+  std::thread writer([&] { written = write_table_value(*database, "m", "b"); });
+  require_progress(reserved.wait_for(std::chrono::seconds(5)));
+  check_columns(false);
+  if (fail_wal) {
+    ut_debug_global().arm("wal.write_header", DB_IO_ERROR);
+  }
+  resume.set();
+  writer.join();
+  CHECK(written.code() == (fail_wal ? DB_IO_ERROR : DB_SUCCESS));
+  check_columns(!fail_wal);
+  db_close(database);
+  database = open_declarations(dir, options);
+  check_columns(!fail_wal);
+  db_close(database);
+}
+
+/** Only a cursor reading hot batches should retain them across flush. */
+static void test_cursor_pin_lifetime() {
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_declared(*database, "cold", ut_now_us()).ok());
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+  REQUIRE(write_declared(*database, "hot", ut_now_us()).ok());
+  REQUIRE(database->exec("CREATE TABLE ordinary(v BIGINT)").ok());
+  db_cursor *constant = nullptr, *ordinary = nullptr, *cold = nullptr,
+            *hot = nullptr;
+  REQUIRE(database->open_cursor("SELECT 1", false, &constant).ok());
+  REQUIRE(
+      database->open_cursor("SELECT v FROM ordinary", false, &ordinary).ok());
+  REQUIRE(database->open_cursor("SELECT v FROM cold", false, &cold).ok());
+  REQUIRE(database->open_cursor("SELECT v FROM hot", false, &hot).ok());
+  REQUIRE(database->flush(info).ok());
+  memtable::stats_t stats;
+  memtable &mt = db_test_access::memtable_handle(*database);
+  mt.stats(stats);
+  CHECK_EQ(stats.m_retired_write_count, 1);
+  db_cursor::destroy(hot);
+  mt.stats(stats);
+  CHECK_EQ(stats.m_retired_write_count, 0);
+  db_cursor::destroy(cold);
+  db_cursor::destroy(ordinary);
+  db_cursor::destroy(constant);
+  db_close(database);
+}
+
+/** Each rejected first write gives back its provisional name. */
+static void test_rejected_name_slots() {
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  storage &tables = db_test_access::storage_handle(*database);
+  const size_t baseline = storage_test_access::table_slot_count(tables);
+  const ingest_point_t invalid = point(ut_now_us(), nullptr, 0, nullptr, 0);
+  for (unsigned i = 0; i < 64; ++i) {
+    const std::string name = "bad_" + std::to_string(i);
+    CHECK(database->write(name.data(), name.size(), &invalid, 1).code() ==
+          DB_INVALID_ARGUMENT);
+    CHECK_EQ(storage_test_access::table_slot_count(tables), baseline);
+  }
+  storage &st = db_test_access::storage_handle(*database);
+  db_table_lock_guard guard;
+  query_cancel cancel;
+  cancel.request();
+  CHECK(st.lock_table("cancelled", db_table_lock_mode_t::SHARED, guard, &cancel)
+            .code() == DB_INTERRUPTED);
+  CHECK(storage_test_access::table_slot_count(tables) == baseline);
+  CHECK(st.lock_table("another", db_table_lock_mode_t::SHARED, guard).ok());
+  guard.release();
+  CHECK(storage_test_access::table_slot_count(tables) == baseline);
+  db_close(database);
+}
+
+/** A rejected first write shares the slot with a concurrent schema upgrade. */
+static void test_rejected_name_during_upgrade() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  storage &tables = db_test_access::storage_handle(*database);
+  ut_event_t upgrading, resume;
+  ut_debug_global().set(
+      "db.before_write_schema_lock",
+      [&] {
+        upgrading.set();
+        resume.wait();
+      },
+      1);
+  db_status_t written;
+  std::thread writer(
+      [&] { written = write_declared(*database, "fresh", ut_now_us()); });
+  require_progress(upgrading.wait_for(std::chrono::seconds(5)));
+  const ingest_point_t invalid = point(ut_now_us(), nullptr, 0, nullptr, 0);
+  CHECK(database->write("fresh", 5, &invalid, 1).code() == DB_INVALID_ARGUMENT);
+  CHECK(storage_test_access::table_slot_count(tables) == 1);
+  resume.set();
+  writer.join();
+  CHECK(written.ok());
+  CHECK(tables.find_table("fresh") != nullptr);
+  db_close(database);
+}
+
+/** Cancel after the DuckDB transaction begins, or in the serialized retry. */
+static void test_cancelled_snapshot_retry(bool fallback) {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+  storage &st = db_test_access::storage_handle(*database);
+  ut_event_t reached, resume, done;
+  if (fallback) {
+    /* Change the visible sequence after each of the two optimistic reads. */
+    ut_debug_global().set(
+        "db.after_snapshot_transaction",
+        [&] { CHECK(write_id(*database, 2).ok()); }, 2);
+  }
+  ut_debug_global().set(
+      fallback ? "db.before_snapshot_flush_lock"
+               : "db.after_snapshot_transaction",
+      [&] {
+        reached.set();
+        resume.wait();
+      },
+      1);
+  query_cancel cancel;
+  db_status_t opened;
+  db_cursor *cursor = nullptr;
+  std::thread reader([&] {
+    opened = database->open_cursor("SELECT id FROM k", false, &cursor, &cancel);
+    done.set();
+  });
+  require_progress(reached.wait_for(std::chrono::seconds(5)));
+  auto cancel_while_locked = [&] {
+    resume.set();
+    cancel.request();
+    CHECK(done.wait_for(std::chrono::seconds(5)));
+  };
+  if (fallback) {
+    const ut_unique_lock_t lock = storage_test_access::lock_flush(st);
+    cancel_while_locked();
+  } else {
+    const std::unique_lock<ut_shared_mutex_t> lock =
+        storage_test_access::lock_snapshot(st);
+    cancel_while_locked();
+  }
+  reader.join();
+  CHECK(opened.code() == DB_INTERRUPTED && cursor == nullptr);
+  db_cursor::destroy(cursor);
+  db_close(database);
+}
+
 /** Declarations survive reopening; schema initialization occurs on accepted
 writes. */
 static void test_explicit_table_lifecycle() {
   test_dir_t dir;
   db::options_t options = daily_partition_options();
   db *database = open_declarations(dir, options);
-  test_query_t primed;
-
-  /* Cache the empty catalog at F=0. */
-  CHECK(query_all(*database, "SELECT 1", primed).ok());
   CHECK(database->create_table("CPU", {5, 1}).ok());
   CHECK(database->create_table("pending", {}).ok());
 
@@ -1131,14 +1323,14 @@ static void test_explicit_table_lifecycle() {
   CHECK(tables[1].m_name == "pending" && !tables[1].m_retention_hours);
   CHECK_EQ(tables[1].m_partition_duration_hours, uint32_t{24});
 
-  const store_catalog_t &catalog =
-      db_test_access::store_handle(*database).catalog();
+  const storage_catalog_t &catalog =
+      db_test_access::storage_handle(*database).catalog();
   CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{0});
-  CHECK_EQ(catalog.m_tables.size(), size_t{2});
-  CHECK(catalog.m_tables.at("cpu").m_partitions.empty());
-  CHECK(catalog.m_tables.at("pending").m_partitions.empty());
-  CHECK(!catalog.m_tables.at("cpu").initialized());
-  CHECK(catalog.m_tables.at("cpu").m_schema.m_columns.empty());
+  CHECK_EQ(catalog.m_time_series_tables.size(), size_t{2});
+  CHECK(catalog.m_time_series_tables.at("cpu").m_partitions.empty());
+  CHECK(catalog.m_time_series_tables.at("pending").m_partitions.empty());
+  CHECK(!catalog.m_time_series_tables.at("cpu").initialized());
+  CHECK(catalog.m_time_series_tables.at("cpu").m_schema.m_columns.empty());
 
   db_cursor *cursor = nullptr;
   CHECK(database->open_cursor("SELECT * FROM cpu", false, &cursor).code() ==
@@ -1173,7 +1365,7 @@ static void test_explicit_table_lifecycle() {
   database->collect_tables(tables);
   REQUIRE(tables[0].m_schema != nullptr);
   CHECK_EQ(tables[0].m_schema->m_columns.size(), size_t{2});
-  CHECK(!catalog.m_tables.at("cpu").initialized());
+  CHECK(!catalog.m_time_series_tables.at("cpu").initialized());
   CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{0});
   CHECK(database->create_table("cpu", {1, 24}).code() == DB_INVALID_ARGUMENT);
 
@@ -1190,23 +1382,23 @@ static void test_explicit_table_lifecycle() {
   CHECK(tables[0].m_retention_hours == 0);
   CHECK_EQ(tables[1].m_partition_duration_hours, uint32_t{24});
   CHECK(database->create_table("inherited", {}).ok());
-  CHECK_EQ(db_test_access::store_handle(*database)
+  CHECK_EQ(db_test_access::storage_handle(*database)
                .catalog()
-               .m_tables.at("inherited")
+               .m_time_series_tables.at("inherited")
                .m_partition_duration_hours,
            uint32_t{24});
 
   db::flush_info_t info;
-  ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY);
+  ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
   CHECK(database->flush(info).code() == DB_OUT_OF_MEMORY);
-  CHECK(!db_test_access::store_handle(*database)
+  CHECK(!db_test_access::storage_handle(*database)
              .catalog()
-             .m_tables.at("cpu")
+             .m_time_series_tables.at("cpu")
              .initialized());
   CHECK(database->flush(info).ok());
-  CHECK(db_test_access::store_handle(*database)
+  CHECK(db_test_access::storage_handle(*database)
             .catalog()
-            .m_tables.at("cpu")
+            .m_time_series_tables.at("cpu")
             .initialized());
   CHECK(database->set_table_options("cpu", {1}).ok());
 
@@ -1240,11 +1432,12 @@ static void test_create_validation() {
     CHECK(database->create_table(name, {}).code() == DB_INVALID_ARGUMENT);
   }
 
-  CHECK(database->create_table("bad_span", {STORE_MAX_PARTITION_HOURS + 1, 0})
+  CHECK(database->create_table("bad_span", {STORAGE_MAX_PARTITION_HOURS + 1, 0})
             .code() == DB_INVALID_ARGUMENT);
-  CHECK(database
-            ->create_table("bad_retention", {1, STORE_MAX_RETENTION_HOURS + 1})
-            .code() == DB_INVALID_ARGUMENT);
+  CHECK(
+      database
+          ->create_table("bad_retention", {1, STORAGE_MAX_RETENTION_HOURS + 1})
+          .code() == DB_INVALID_ARGUMENT);
   CHECK(database->create_table("wide_window", {1, 5000}).ok());
   CHECK(database->exec("CREATE TABLE ordinary(v INT)").ok());
   CHECK(database->create_table("ordinary", {}).code() == DB_INVALID_ARGUMENT);
@@ -1255,21 +1448,25 @@ static void test_create_validation() {
   CHECK(database->create_table("declared", {24, 0}).code() ==
         DB_INVALID_ARGUMENT);
 
-  const store_catalog_t &catalog =
-      db_test_access::store_handle(*database).catalog();
+  const storage_catalog_t &catalog =
+      db_test_access::storage_handle(*database).catalog();
   CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{0});
-  CHECK(catalog.m_tables.count("auto_table") == 0);
-  CHECK(catalog.m_tables.at("declared").m_retention_hours == 1);
-  CHECK_EQ(catalog.m_tables.at("declared").m_partition_duration_hours,
-           uint32_t{1});
+  CHECK(catalog.m_time_series_tables.count("auto_table") == 0);
+  CHECK(catalog.m_time_series_tables.at("declared").m_retention_hours == 1);
+  CHECK_EQ(
+      catalog.m_time_series_tables.at("declared").m_partition_duration_hours,
+      uint32_t{1});
 
   db_table *slot = nullptr;
-  CHECK(db_test_access::tables_handle(*database)
-            .find_or_create("wait", slot)
+  CHECK(storage_test_access::find_or_create_table(
+            db_test_access::storage_handle(*database), "wait", slot)
             .ok());
 
-  db_table_lock holder;
-  CHECK(holder.acquire(*database, *slot, db_table_lock_mode_t::SHARED).ok());
+  db_table_lock_guard holder;
+  CHECK(holder
+            .acquire(&db_test_access::storage_handle(*database), *slot,
+                     db_table_lock_mode_t::SHARED)
+            .ok());
 
   db_status_t timeout;
   std::thread waiter([&] { timeout = database->create_table("wait", {}); });
@@ -1293,18 +1490,20 @@ static void test_create_failures() {
     db *database = open_declarations(dir, options);
 
     if (failure == 1) {
-      ut_debug_global().arm("store.commit", DB_IO_ERROR);
+      ut_debug_global().arm("storage.commit", DB_IO_ERROR);
     } else {
-      ut_debug_global().arm("store.table_options", DB_IO_ERROR);
+      ut_debug_global().arm("storage.table_options", DB_IO_ERROR);
     }
 
     if (failure == 2) {
-      ut_debug_global().arm("store.rollback", DB_IO_ERROR);
+      ut_debug_global().arm("storage.rollback", DB_IO_ERROR);
     }
 
     const db_status_t err = database->create_table("m", {5, 1});
     CHECK(err.code() == (failure == 0 ? DB_IO_ERROR : DB_OUTCOME_UNKNOWN));
-    CHECK(db_test_access::store_handle(*database).catalog().m_tables.empty());
+    CHECK(db_test_access::storage_handle(*database)
+              .catalog()
+              .m_time_series_tables.empty());
 
     std::vector<db_table_info_t> tables;
     database->collect_tables(tables);
@@ -1334,6 +1533,72 @@ static void test_create_failures() {
   }
 }
 
+/** A create waiting on storage must observe a fence set by that writer. */
+static void test_create_waits_for_storage() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+
+  ut_event_t prepared, resume_flush, flushed, created;
+  ut_debug_global().set(
+      "storage.append.before_commit",
+      [&] {
+        prepared.set();
+        resume_flush.wait();
+      },
+      1);
+
+  db_status_t flush_status, create_status;
+  std::thread flusher([&] {
+    db::flush_info_t info;
+    flush_status = database->flush(info);
+    flushed.set();
+  });
+  require_progress(prepared.wait_for(std::chrono::seconds(5)));
+
+  db_table *pending_slot = nullptr;
+  REQUIRE(
+      storage_test_access::find_or_create_table(
+          db_test_access::storage_handle(*database), "pending", pending_slot)
+          .ok());
+  std::thread creator([&] {
+    create_status = database->create_table("pending", {});
+    created.set();
+  });
+  require_progress(wait_for_state([&] {
+    db_table *table = storage_test_access::find_table_slot(
+        db_test_access::storage_handle(*database), "pending");
+    if (table == nullptr) {
+      return (false);
+    }
+
+    ut_rwlock &lock = storage_test_access::lock(*table);
+    if (!lock.try_lock_shared()) {
+      return (true);
+    }
+
+    lock.unlock_shared();
+
+    return (false);
+  }));
+  CHECK(!created.wait_for(std::chrono::milliseconds(30)));
+
+  ut_debug_global().arm("storage.commit", DB_IO_ERROR);
+  resume_flush.set();
+  require_progress(flushed.wait_for(std::chrono::seconds(5)));
+  require_progress(created.wait_for(std::chrono::seconds(5)));
+  flusher.join();
+  creator.join();
+
+  CHECK(flush_status.code() == DB_OUTCOME_UNKNOWN);
+  CHECK(create_status.code() == DB_FENCED);
+  CHECK(db_test_access::storage_handle(*database)
+            .catalog()
+            .m_time_series_tables.empty());
+  db_close(database);
+}
+
 /** Catalog reads remain available while a cursor delays a pending Set. */
 static void test_catalog_with_waiting_set() {
   test_dir_t dir;
@@ -1355,7 +1620,8 @@ static void test_catalog_with_waiting_set() {
     done = true;
   });
 
-  db_table *table = db_test_access::tables_handle(*database).find("m");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "m");
   CHECK(wait_for_schema_writer(*table, done));
 
   std::vector<db_table_info_t> tables;
@@ -1373,6 +1639,320 @@ static void test_catalog_with_waiting_set() {
   database->collect_tables(tables);
   CHECK(tables[0].m_retention_hours == 1);
 
+  db_close(database);
+}
+
+/** A paused snapshot lets flush prepare but prevents it from committing.
+An open cursor still reads the same rows after they have been flushed. */
+static void test_flush_catalog_snapshot() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+
+  const ingest_field_t field = field_int("id", 2);
+  const ingest_point_t p =
+      point(TEST_BASE_TIME_US + 24 * UT_HOUR_US, nullptr, 0, &field, 1);
+  REQUIRE(database->write("k", 1, &p, 1).ok());
+
+  ut_event_t pinned, resume_snapshot, prepared, committing, flushed;
+  ut_debug_global().set(
+      "db.after_snapshot_pin",
+      [&] {
+        pinned.set();
+        resume_snapshot.wait();
+      },
+      1);
+  ut_debug_global().set(
+      "storage.append.before_commit", [&] { prepared.set(); }, 1);
+  ut_debug_global().set(
+      "storage.append.commit_locked", [&] { committing.set(); }, 1);
+
+  db_cursor *cursor = nullptr;
+  db_status_t query_status, flush_status;
+  std::thread reader([&] {
+    query_status =
+        database->open_cursor("SELECT id FROM k ORDER BY id", false, &cursor);
+  });
+  require_progress(pinned.wait_for(std::chrono::seconds(5)));
+
+  std::thread writer([&] {
+    flush_status = database->flush(info);
+    flushed.set();
+  });
+  require_progress(prepared.wait_for(std::chrono::seconds(5)));
+  CHECK(!committing.wait_for(std::chrono::milliseconds(30)));
+
+  resume_snapshot.set();
+  require_progress(committing.wait_for(std::chrono::seconds(5)));
+  require_progress(flushed.wait_for(std::chrono::seconds(5)));
+  reader.join();
+  writer.join();
+
+  REQUIRE(query_status.ok());
+  REQUIRE(flush_status.ok());
+  CHECK_EQ(test_flushed_seq(*database), batch_seq_t{2});
+
+  query_rows_t rows;
+  REQUIRE(cursor->fetch(rows).ok());
+  REQUIRE(rows.size() == 2);
+  CHECK_EQ(rows[0][0].m_integer, int64_t{1});
+  CHECK_EQ(rows[1][0].m_integer, int64_t{2});
+  db_cursor::destroy(cursor);
+
+  CHECK(all_ids(*database) == std::vector<int64_t>({1, 2}));
+
+  db_close(database);
+}
+
+/** Queries can take snapshots and writes can publish while flush prepares. */
+static void test_snapshot_during_flush_prepare() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+  REQUIRE(write_id(*database, 2).ok());
+
+  ut_event_t prepared, resume_flush, operations_done, flushed;
+  ut_debug_global().set(
+      "storage.append.before_commit",
+      [&] {
+        prepared.set();
+        resume_flush.wait();
+      },
+      1);
+
+  db_status_t flush_status;
+  std::thread flusher([&] {
+    flush_status = database->flush(info);
+    flushed.set();
+  });
+  require_progress(prepared.wait_for(std::chrono::seconds(5)));
+
+  db_cursor *cursor = nullptr;
+  db_status_t query_status, write_status;
+  std::thread client([&] {
+    query_status =
+        database->open_cursor("SELECT id FROM k ORDER BY id", false, &cursor);
+    write_status = write_id(*database, 3);
+    operations_done.set();
+  });
+  require_progress(operations_done.wait_for(std::chrono::seconds(5)));
+  client.join();
+
+  resume_flush.set();
+  require_progress(flushed.wait_for(std::chrono::seconds(5)));
+  flusher.join();
+
+  REQUIRE(query_status.ok());
+  REQUIRE(write_status.ok());
+  REQUIRE(flush_status.ok());
+  CHECK_EQ(info.m_writes, 1);
+  CHECK_EQ(test_flushed_seq(*database), batch_seq_t{2});
+
+  query_rows_t rows;
+  REQUIRE(cursor->fetch(rows).ok());
+  REQUIRE(rows.size() == 2);
+  CHECK_EQ(rows[0][0].m_integer, int64_t{1});
+  CHECK_EQ(rows[1][0].m_integer, int64_t{2});
+  db_cursor::destroy(cursor);
+
+  CHECK(all_ids(*database) == std::vector<int64_t>({1, 2, 3}));
+  REQUIRE(database->flush(info).ok());
+  CHECK_EQ(info.m_writes, 1);
+  CHECK_EQ(test_flushed_seq(*database), batch_seq_t{3});
+  CHECK(all_ids(*database) == std::vector<int64_t>({1, 2, 3}));
+
+  db_close(database);
+}
+
+/** A waiting query observes the fence set by an uncertain flush commit. */
+static void test_snapshot_waiting_on_failed_flush() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+
+  ut_event_t committing, resume_flush, taking_snapshot, opened;
+  ut_debug_global().set(
+      "storage.append.commit_locked",
+      [&] {
+        committing.set();
+        resume_flush.wait();
+      },
+      1);
+  ut_debug_global().set(
+      "db.before_query_snapshot", [&] { taking_snapshot.set(); }, 1);
+
+  db_status_t flush_status, query_status;
+  std::thread flusher([&] {
+    db::flush_info_t info;
+    flush_status = database->flush(info);
+  });
+  require_progress(committing.wait_for(std::chrono::seconds(5)));
+
+  db_cursor *cursor = nullptr;
+  std::thread reader([&] {
+    query_status = database->open_cursor("SELECT id FROM k", false, &cursor);
+    opened.set();
+  });
+  require_progress(taking_snapshot.wait_for(std::chrono::seconds(5)));
+  CHECK(!opened.wait_for(std::chrono::milliseconds(30)));
+
+  ut_debug_global().arm("storage.commit", DB_IO_ERROR);
+  resume_flush.set();
+  require_progress(opened.wait_for(std::chrono::seconds(5)));
+  reader.join();
+  flusher.join();
+
+  CHECK_EQ(flush_status.code(), DB_OUTCOME_UNKNOWN);
+  CHECK_EQ(query_status.code(), DB_FENCED);
+  CHECK(cursor == nullptr);
+  db_cursor::destroy(cursor);
+  db_close(database);
+}
+
+/** A forced checkpoint cannot stop an open flush from reaching COMMIT. */
+static void test_snapshot_with_force_checkpoint() {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+  REQUIRE(write_id(*database, 2).ok());
+
+  ut_event_t taking_snapshot, resume_reader, prepared, resume_flush;
+  ut_event_t reader_done, flush_done, checkpoint_started, checkpoint_done;
+  ut_debug_global().set(
+      "db.before_snapshot_transaction",
+      [&] {
+        taking_snapshot.set();
+        resume_reader.wait();
+      },
+      1);
+  ut_debug_global().set(
+      "storage.append.before_commit",
+      [&] {
+        prepared.set();
+        resume_flush.wait();
+      },
+      1);
+
+  db_cursor *cursor = nullptr;
+  db_status_t query_status, flush_status, checkpoint_status;
+  std::thread reader([&] {
+    query_status =
+        database->open_cursor("SELECT id FROM k ORDER BY id", false, &cursor);
+    reader_done.set();
+  });
+  require_progress(taking_snapshot.wait_for(std::chrono::seconds(5)));
+
+  std::thread flusher([&] {
+    flush_status = database->flush(info);
+    flush_done.set();
+  });
+  require_progress(prepared.wait_for(std::chrono::seconds(5)));
+
+  std::thread checkpointer([&] {
+    checkpoint_started.set();
+    checkpoint_status = database->exec("FORCE CHECKPOINT");
+    checkpoint_done.set();
+  });
+  require_progress(checkpoint_started.wait_for(std::chrono::seconds(5)));
+  CHECK(!checkpoint_done.wait_for(std::chrono::milliseconds(100)));
+
+  resume_reader.set();
+  CHECK(!reader_done.wait_for(std::chrono::milliseconds(30)));
+  resume_flush.set();
+
+  require_progress(flush_done.wait_for(std::chrono::seconds(5)));
+  require_progress(checkpoint_done.wait_for(std::chrono::seconds(5)));
+  require_progress(reader_done.wait_for(std::chrono::seconds(5)));
+  flusher.join();
+  checkpointer.join();
+  reader.join();
+
+  REQUIRE(flush_status.ok());
+  REQUIRE(checkpoint_status.ok());
+  REQUIRE(query_status.ok());
+  CHECK_EQ(test_flushed_seq(*database), batch_seq_t{2});
+
+  query_rows_t rows;
+  REQUIRE(cursor->fetch(rows).ok());
+  REQUIRE(rows.size() == 2);
+  CHECK_EQ(rows[0][0].m_integer, int64_t{1});
+  CHECK_EQ(rows[1][0].m_integer, int64_t{2});
+  db_cursor::destroy(cursor);
+  db_close(database);
+}
+
+/** Changes after the DuckDB read invalidate the old attempt even at the same
+flushed sequence. Two successive publications exercise the serialized path. */
+static void test_snapshot_version_retry(bool catalog_change) {
+  ut_debug_scope debug_scope;
+  test_dir_t dir;
+  db *database = open_declarations(dir, daily_partition_options());
+  REQUIRE(write_id(*database, 1).ok());
+  REQUIRE(database
+              ->exec("CREATE TABLE ordinary_state(v BIGINT); "
+                     "INSERT INTO ordinary_state VALUES (0)")
+              .ok());
+
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+  CHECK_EQ(test_flushed_seq(*database), batch_seq_t{1});
+
+  const unsigned changes = catalog_change ? 1 : 2;
+  ut_event_t read[2], resume[2], opened;
+  unsigned attempts = 0;
+  ut_debug_global().set("db.after_snapshot_transaction", [&] {
+    const unsigned attempt = attempts++;
+    if (attempt < changes) {
+      read[attempt].set();
+      resume[attempt].wait();
+    }
+  });
+
+  db_cursor *cursor = nullptr;
+  db_status_t query_status;
+  std::thread reader([&] {
+    query_status = database->open_cursor(
+        "SELECT count(k.id), s.v FROM k CROSS JOIN ordinary_state s "
+        "GROUP BY s.v",
+        false, &cursor);
+    opened.set();
+  });
+
+  for (unsigned i = 0; i < changes; ++i) {
+    require_progress(read[i].wait_for(std::chrono::seconds(5)));
+    if (catalog_change) {
+      CHECK(database->create_table("other", {}).ok());
+    } else {
+      CHECK(write_id(*database, i + 2).ok());
+      CHECK(database->exec("UPDATE ordinary_state SET v = v + 1").ok());
+    }
+    CHECK_EQ(test_flushed_seq(*database), batch_seq_t{1});
+    resume[i].set();
+  }
+
+  require_progress(opened.wait_for(std::chrono::seconds(5)));
+  reader.join();
+  CHECK_EQ(attempts, 2);
+  REQUIRE(query_status.ok());
+
+  query_rows_t rows;
+  REQUIRE(cursor->fetch(rows).ok());
+  REQUIRE(rows.size() == 1);
+  CHECK_EQ(rows[0][0].m_integer, int64_t{catalog_change ? 1 : 3});
+  CHECK_EQ(rows[0][1].m_integer, int64_t{catalog_change ? 0 : 2});
+  db_cursor::destroy(cursor);
   db_close(database);
 }
 
@@ -1495,9 +2075,9 @@ static void test_drop_recreate() {
   db::flush_info_t flushed;
   CHECK(database->flush(flushed).ok());
 
-  const uint64_t old_id = db_test_access::store_handle(*database)
+  const uint64_t old_id = db_test_access::storage_handle(*database)
                               .catalog()
-                              .m_tables.at("m")
+                              .m_time_series_tables.at("m")
                               .m_table_id;
   CHECK(write_declared(*database, "m", TEST_BASE_TIME_US + UT_HOUR_US).ok());
   CHECK(
@@ -1511,10 +2091,10 @@ static void test_drop_recreate() {
   REQUIRE(database->open_cursor("SELECT v FROM other", false, &other).ok());
   CHECK(database->drop_table("M").ok());
 
-  const store_catalog_t &catalog =
-      db_test_access::store_handle(*database).catalog();
+  const storage_catalog_t &catalog =
+      db_test_access::storage_handle(*database).catalog();
   CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{4});
-  CHECK(catalog.m_tables.count("m") == 0);
+  CHECK(catalog.m_time_series_tables.count("m") == 0);
 
   db_cursor *missing = nullptr;
   CHECK(database->open_cursor("SELECT * FROM m", false, &missing).code() ==
@@ -1543,22 +2123,22 @@ static void test_drop_recreate() {
   db_cursor::destroy(other);
   CHECK(database->flush(flushed).ok());
 
-  const uint64_t new_id = catalog.m_tables.at("m").m_table_id;
+  const uint64_t new_id = catalog.m_time_series_tables.at("m").m_table_id;
   CHECK(new_id > old_id);
 
   int64_t count = -1;
-  CHECK(
-      test_store_query_int(db_test_access::store_handle(*database),
-                           "SELECT count(*) FROM _pt_columns WHERE table_id=" +
-                               std::to_string(old_id),
-                           count)
-          .ok());
+  CHECK(test_storage_query_int(
+            db_test_access::storage_handle(*database),
+            "SELECT count(*) FROM _pt_columns WHERE table_id=" +
+                std::to_string(old_id),
+            count)
+            .ok());
   CHECK_EQ(count, int64_t{0});
-  CHECK(test_store_query_int(db_test_access::store_handle(*database),
-                             "SELECT count(*) FROM information_schema.tables "
-                             "WHERE table_name LIKE '_pt_t" +
-                                 std::to_string(old_id) + "_%'",
-                             count)
+  CHECK(test_storage_query_int(db_test_access::storage_handle(*database),
+                               "SELECT count(*) FROM information_schema.tables "
+                               "WHERE table_name LIKE '_pt_t" +
+                                   std::to_string(old_id) + "_%'",
+                               count)
             .ok());
   CHECK_EQ(count, int64_t{0});
 
@@ -1584,9 +2164,9 @@ static void test_drop_recreate() {
   CHECK_EQ(result.m_rows.size(), size_t{1});
   CHECK_EQ(result.m_rows[0][0].m_integer, int64_t{1});
   CHECK(database->flush(flushed).ok());
-  CHECK(db_test_access::store_handle(*database)
+  CHECK(db_test_access::storage_handle(*database)
             .catalog()
-            .m_tables.at("m")
+            .m_time_series_tables.at("m")
             .m_table_id > new_id);
 
   db_close(database);
@@ -1620,7 +2200,7 @@ static void test_drop_empty_and_validation() {
     CHECK(database->drop_table(name).code() == DB_INVALID_ARGUMENT);
   }
 
-  CHECK_EQ(db_test_access::store_handle(*database).catalog().m_flushed_seq,
+  CHECK_EQ(db_test_access::storage_handle(*database).catalog().m_flushed_seq,
            batch_seq_t{0});
 
   test_query_t result;
@@ -1653,12 +2233,13 @@ static void test_drop_reader_wait(bool timeout) {
     done = true;
   });
 
-  db_table *table = db_test_access::tables_handle(*database).find("m");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "m");
 
   if (timeout) {
     worker.join();
     CHECK(dropped.code() == DB_LOCK_TIMEOUT);
-    CHECK_EQ(db_test_access::store_handle(*database).catalog().m_flushed_seq,
+    CHECK_EQ(db_test_access::storage_handle(*database).catalog().m_flushed_seq,
              batch_seq_t{0});
   } else {
     CHECK(wait_for_schema_writer(*table, done));
@@ -1701,19 +2282,20 @@ static void test_drop_failures() {
       CHECK(database->flush(flushed).ok());
     }
 
-    db_table *table = db_test_access::tables_handle(*database).find("m");
+    db_table *table = storage_test_access::find_table_slot(
+        db_test_access::storage_handle(*database), "m");
     const uint64_t generation = table->generation();
 
     if (failure == 0) {
-      ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY);
+      ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
     } else if (failure == 2 || failure == 4) {
-      ut_debug_global().arm("store.commit", DB_IO_ERROR);
+      ut_debug_global().arm("storage.commit", DB_IO_ERROR);
     } else {
-      ut_debug_global().arm("store.drop_table", DB_IO_ERROR);
+      ut_debug_global().arm("storage.drop_table", DB_IO_ERROR);
     }
 
     if (failure == 3) {
-      ut_debug_global().arm("store.rollback", DB_IO_ERROR);
+      ut_debug_global().arm("storage.rollback", DB_IO_ERROR);
     }
 
     const db_status_t dropped = database->drop_table("m");
@@ -1827,23 +2409,45 @@ static void test_drop_stale_request(int operation, bool ordinary_replacement) {
 /** Repeated deletion and recreation serialize with other-table writes and
 flushes. */
 static void test_drop_under_flush() {
+  ut_debug_scope debug_scope;
   test_dir_t dir;
   db *database = open_declarations(dir, daily_partition_options());
   std::atomic<int> errors{0};
+  ut_event_t before_drop, first_other_write, other_flushed;
+
+  /* Let another flush run after DROP's preflush and before its deletion. */
+  ut_debug_global().set(
+      "db.before_drop_table",
+      [&] {
+        before_drop.set();
+        CHECK(other_flushed.wait_for(std::chrono::seconds(5)));
+      },
+      1);
 
   std::thread writer([&] {
+    require_progress(before_drop.wait_for(std::chrono::seconds(5)));
     for (int i = 0; i < 50; ++i) {
       if (!write_declared(*database, "other", TEST_BASE_TIME_US).ok()) {
         ++errors;
+      }
+
+      if (i == 0) {
+        first_other_write.set();
       }
     }
   });
 
   std::thread storage([&] {
+    require_progress(first_other_write.wait_for(std::chrono::seconds(5)));
     for (int i = 0; i < 20; ++i) {
       db::flush_info_t f;
       if (!database->flush(f).ok()) {
         ++errors;
+      }
+
+      if (i == 0) {
+        CHECK(f.m_writes > 0);
+        other_flushed.set();
       }
     }
   });
@@ -1886,7 +2490,8 @@ static void test_default_lock_wait() {
   db_cursor *cursor = nullptr;
   REQUIRE(database->open_cursor("SELECT id FROM k", false, &cursor).ok());
 
-  db_table *table = db_test_access::tables_handle(*database).find("k");
+  db_table *table = storage_test_access::find_table_slot(
+      db_test_access::storage_handle(*database), "k");
   std::unique_lock<ut_rwlock> names(db_test_access::namespace_lock(*database));
 
   std::atomic<bool> create_started{false};
@@ -1969,9 +2574,27 @@ int main(int argc, char **argv) {
       {"drop_stale_set", [] { test_drop_stale_request(2, false); }},
       {"drop_stale_drop", [] { test_drop_stale_request(3, false); }},
       {"drop_under_flush", test_drop_under_flush},
+      {"schema_publication/success", [] { test_schema_publication(false); }},
+      {"schema_publication/wal_failure", [] { test_schema_publication(true); }},
+      {"cursor_pin_lifetime", test_cursor_pin_lifetime},
+      {"rejected_name_slots", test_rejected_name_slots},
+      {"rejected_name_during_upgrade", test_rejected_name_during_upgrade},
+      {"cancelled_snapshot/reacquire",
+       [] { test_cancelled_snapshot_retry(false); }},
+      {"cancelled_snapshot/flush", [] { test_cancelled_snapshot_retry(true); }},
       {"explicit_table_lifecycle", test_explicit_table_lifecycle},
       {"create_validation", test_create_validation},
       {"create_failures", test_create_failures},
+      {"create_waits_for_storage", test_create_waits_for_storage},
+      {"flush_catalog_snapshot", test_flush_catalog_snapshot},
+      {"snapshot_during_flush_prepare", test_snapshot_during_flush_prepare},
+      {"snapshot_waiting_on_failed_flush",
+       test_snapshot_waiting_on_failed_flush},
+      {"snapshot_with_force_checkpoint", test_snapshot_with_force_checkpoint},
+      {"snapshot_version_retry/catalog",
+       [] { test_snapshot_version_retry(true); }},
+      {"snapshot_version_retry/serialized",
+       [] { test_snapshot_version_retry(false); }},
       {"create_races", test_create_races},
       {"catalog_with_waiting_set", test_catalog_with_waiting_set},
       {"table_lock_guard", test_table_lock_guard},

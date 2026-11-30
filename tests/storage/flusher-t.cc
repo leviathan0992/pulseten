@@ -31,7 +31,7 @@
 #include "ingest.h"
 #include "memtable.h"
 #include "pt_duckdb.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
 #include "test_fixture.h"
@@ -72,8 +72,20 @@ static void test_interval_flush() {
   /* No db::flush() call: the interval stores everything. */
   CHECK(wait_until_flushed(*database, 3000));
 
+  /* The memtable empties inside the flush, but the pass counts it only after
+  WAL cleanup; wait for the count too. */
   db::stats_t stats;
-  database->stats(stats);
+
+  for (int waited = 0; waited < 3000; waited += 10) {
+    database->stats(stats);
+
+    if (stats.m_background_flushes >= 1) {
+      break;
+    }
+
+    usleep(10 * 1000);
+  }
+
   CHECK(stats.m_background_flushes >= 1 && stats.m_background_errors == 0);
 
   db_close(database);
@@ -110,8 +122,8 @@ static void test_flush_count_when_expiry_fails() {
   The foreign key blocks its catalog deletion, but not a later flush. */
   db_close(database);
 
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, 24, &st).ok());
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
 
   CHECK(pt_duckdb_exec(st->connection(),
                        "CREATE TABLE test_expiry_block (table_id UBIGINT, "
@@ -122,7 +134,7 @@ static void test_flush_count_when_expiry_fails() {
                        "INSERT INTO test_expiry_block "
                        "SELECT table_id, start_hour FROM _pt_partitions")
             .ok());
-  store::destroy(st);
+  storage::destroy(st);
 
   options.m_retention_hours = 1 * 24;
   options.m_flush_interval_ms = 20;
@@ -263,7 +275,7 @@ static db *open_expiry_db(const test_dir_t &dir) {
 /** Block deletion of the old partition's catalog row with a foreign key. */
 static void block_expiry(db &database) {
   duckdb_connection backend_conn = nullptr;
-  CHECK(duckdb_connect((db_test_access::store_handle(database)).database(),
+  CHECK(duckdb_connect((db_test_access::storage_handle(database)).database(),
                        &backend_conn) == DuckDBSuccess);
   CHECK(pt_duckdb_exec(backend_conn,
                        "CREATE TABLE _pt_test_expiry_block (table_id UBIGINT, "
@@ -321,7 +333,7 @@ static void test_flush_failure_skips_expiry(bool fail_expiry) {
     block_expiry(*database);
   }
 
-  ut_debug_global().arm("store.append", DB_ERROR, -1);
+  ut_debug_global().arm("storage.append", DB_ERROR, -1);
   wake_expiry_db(*database);
 
   const db::stats_t stats = wait_background_error(*database);
@@ -335,11 +347,11 @@ static void test_flush_failure_skips_expiry(bool fail_expiry) {
 
   const db_status_t message_status = database->background_status();
   const std::string &message = message_status.message();
-  CHECK(message.find("flush: injected store.append") == 0);
+  CHECK(message.find("flush: injected storage.append") == 0);
   CHECK(message.find("; expire:") == std::string::npos);
 
   if (fail_expiry) {
-    CHECK(pt_duckdb_exec(db_test_access::store_handle(*database).connection(),
+    CHECK(pt_duckdb_exec(db_test_access::storage_handle(*database).connection(),
                          "DROP TABLE _pt_test_expiry_block")
               .ok());
   }
@@ -347,7 +359,7 @@ static void test_flush_failure_skips_expiry(bool fail_expiry) {
   db::flush_info_t info;
   const db_status_t fenced = database->flush(info);
   CHECK(fenced.code() == DB_FENCED);
-  CHECK(fenced.message() == "injected store.append");
+  CHECK(fenced.message() == "injected storage.append");
 
   CHECK(db_test_access::expire(*database, ut_now_us()).code() == DB_FENCED);
 
@@ -365,15 +377,15 @@ static void test_unsafe_flush_stops_expiry(bool corrupt) {
   db *database = open_expiry_db(dir);
   REQUIRE(database != nullptr);
 
-  store &st = db_test_access::store_handle(*database);
+  storage &st = db_test_access::storage_handle(*database);
 
   if (corrupt) {
     CHECK(
         pt_duckdb_exec(st.connection(), "UPDATE _pt_state SET flushed_seq = 2")
             .ok());
   } else {
-    ut_debug_global().arm("store.rollback", DB_ERROR);
-    ut_debug_global().arm("store.append", DB_ERROR);
+    ut_debug_global().arm("storage.rollback", DB_ERROR);
+    ut_debug_global().arm("storage.append", DB_ERROR);
   }
 
   wake_expiry_db(*database);
@@ -398,7 +410,7 @@ static void test_unsafe_flush_stops_expiry(bool corrupt) {
   CHECK(message.find("expire:") == std::string::npos);
 
   std::vector<int64_t> partitions;
-  CHECK(store_ints(st, "SELECT count(*) FROM _pt_partitions", partitions));
+  CHECK(storage_ints(st, "SELECT count(*) FROM _pt_partitions", partitions));
   CHECK(partitions.size() == 1 && partitions[0] == 1);
 
   CHECK(db_test_access::expire(*database, ut_now_us()).code() == DB_FENCED);
@@ -433,8 +445,8 @@ static void test_expiry_rollback_failure() {
   REQUIRE(database != nullptr);
 
   block_expiry(*database);
-  ut_debug_global().arm("store.rollback", DB_ERROR);
-  ut_debug_global().disarm("store.append");
+  ut_debug_global().arm("storage.rollback", DB_ERROR);
+  ut_debug_global().disarm("storage.append");
   wake_expiry_db(*database);
 
   const db::stats_t stats = wait_background_error(*database);
@@ -447,19 +459,21 @@ static void test_expiry_rollback_failure() {
   CHECK(reason_status.code() == DB_FENCED);
 
   const std::string &reason = reason_status.message();
-  CHECK(reason.find("rollback: injected store.rollback") != std::string::npos);
+  CHECK(reason.find("rollback: injected storage.rollback") !=
+        std::string::npos);
 
   const db_status_t message_status = database->background_status();
   const std::string &message = message_status.message();
   CHECK(message.find("expire:") == 0);
-  CHECK(message.find("rollback: injected store.rollback") != std::string::npos);
+  CHECK(message.find("rollback: injected storage.rollback") !=
+        std::string::npos);
 
   /* Clean up the deliberately failed transaction and test-only constraint.
   The db remains stopped throughout; recovery still needs a reopen. */
-  CHECK(pt_duckdb_exec((db_test_access::store_handle(*database)).connection(),
+  CHECK(pt_duckdb_exec((db_test_access::storage_handle(*database)).connection(),
                        "ROLLBACK")
             .ok());
-  CHECK(pt_duckdb_exec(db_test_access::store_handle(*database).connection(),
+  CHECK(pt_duckdb_exec(db_test_access::storage_handle(*database).connection(),
                        "DROP TABLE _pt_test_expiry_block")
             .ok());
 
@@ -480,7 +494,7 @@ static void test_background_error() {
   db *database = nullptr;
   CHECK(db_open(dir.m_path, &options, &database).ok());
 
-  ut_debug_global().arm("store.append", DB_ERROR);
+  ut_debug_global().arm("storage.append", DB_ERROR);
 
   ingest_field_t field = field_int("id", 1);
   ingest_point_t p = point(ut_now_us(), nullptr, 0, &field, 1);
@@ -519,7 +533,7 @@ static void test_throttle_flush_failure() {
   db *database = nullptr;
   CHECK(db_open(dir.m_path, &options, &database).ok());
   CHECK(database->exec("CREATE TABLE user_table (id BIGINT)").ok());
-  ut_debug_global().arm("store.append", DB_ERROR, -1);
+  ut_debug_global().arm("storage.append", DB_ERROR, -1);
 
   /* Reject the SQL-table target before checking the reserved field. */
   ingest_field_t reserved = field_int("time", 1);
@@ -551,14 +565,14 @@ static void test_throttle_flush_failure() {
   db::flush_info_t info;
   const db_status_t flushed = database->flush(info);
   CHECK(flushed.code() == DB_FENCED);
-  CHECK(flushed.message() == "injected store.append");
+  CHECK(flushed.message() == "injected storage.append");
 
   rejected_write = database->write("user_table", 10, &p, 1);
   CHECK(rejected_write.code() == DB_FENCED);
 
   writer.join();
   CHECK(written.code() == DB_FENCED);
-  CHECK(written.message() == "injected store.append");
+  CHECK(written.message() == "injected storage.append");
 
   CHECK(database->write("k", 1, &p, 1).code() == DB_FENCED);
 
@@ -581,7 +595,7 @@ static void test_throttle_flush_oom() {
   db *database = nullptr;
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
 
-  ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY, -1);
+  ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY, -1);
   CHECK(write_id(*database, 1).ok());
 
   std::atomic<bool> returned{false};
@@ -614,7 +628,7 @@ static void test_throttle_flush_oom() {
   test_query_t result;
   CHECK(query_all(*database, "SELECT id FROM k", result).ok());
   CHECK(result.m_rows.size() == 1 && result.m_rows[0][0].m_integer == 1);
-  ut_debug_global().disarm("store.append");
+  ut_debug_global().disarm("storage.append");
 
   for (int waited = 0; waited < 5000 && !returned.load(); waited += 5) {
     usleep(5000);
@@ -642,7 +656,7 @@ static void test_close_after_flush_oom() {
   db *database = nullptr;
   REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
 
-  ut_debug_global().arm("store.append", DB_OUT_OF_MEMORY, -1);
+  ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY, -1);
   CHECK(write_id(*database, 1).ok());
   db_test_access::wake_flusher(*database);
   CHECK(wait_background_error(*database).m_background_errors == 1);
@@ -821,8 +835,8 @@ static void test_progress_before_wait() {
       ut_debug_global().set(
           "db.before_space_wait",
           [database] {
-            ut_debug_global().arm("store.append", DB_ERROR);
-            ut_debug_global().arm("store.rollback", DB_ERROR);
+            ut_debug_global().arm("storage.append", DB_ERROR);
+            ut_debug_global().arm("storage.rollback", DB_ERROR);
 
             db::flush_info_t info;
             CHECK(database->flush(info).code() == DB_OUTCOME_UNKNOWN);

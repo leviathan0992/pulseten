@@ -30,7 +30,7 @@
 #include "db_schema.h"
 #include "ingest.h"
 #include "query.h"
-#include "store.h"
+#include "storage.h"
 #include "ut.h"
 
 /* The public limits are the ones the layers below enforce. */
@@ -42,8 +42,8 @@ static_assert(PULSETEN_MIN_TIME_US == INGEST_MIN_TIME_US);
 static_assert(PULSETEN_MAX_TIME_US == INGEST_MAX_TIME_US);
 static_assert(PULSETEN_MAX_COLUMNS == SCHEMA_MAX_COLUMNS);
 static_assert(PULSETEN_MAX_NAME_BYTES == SCHEMA_MAX_NAME_BYTES);
-static_assert(PULSETEN_MAX_PARTITION_HOURS == STORE_MAX_PARTITION_HOURS);
-static_assert(PULSETEN_MAX_RETENTION_HOURS == STORE_MAX_RETENTION_HOURS);
+static_assert(PULSETEN_MAX_PARTITION_HOURS == STORAGE_MAX_PARTITION_HOURS);
+static_assert(PULSETEN_MAX_RETENTION_HOURS == STORAGE_MAX_RETENTION_HOURS);
 static_assert(PULSETEN_MAX_CHUNK_ROWS == QUERY_MAX_CHUNK_ROWS);
 static_assert(PULSETEN_MAX_DUCKDB_THREADS == PT_DUCKDB_MAX_THREADS);
 
@@ -763,6 +763,7 @@ pulseten_catalog_t *api_catalog::release() {
   pulseten_catalog_t *catalog = static_cast<pulseten_catalog_t *>(m_buffer);
   catalog->m_table_count = m_table_count;
   catalog->m_tables = m_tables;
+
   m_buffer = nullptr;
   m_table_count = 0;
   m_tables = nullptr;
@@ -881,19 +882,16 @@ static db_status_t api_convert_param(const pulseten_param_t &src,
       value.m_boolean = src.m_value.m_boolean != 0;
 
       return (DB_SUCCESS);
-
     case PULSETEN_TYPE_BIGINT:
       dst.m_data_type = data_type_t::BIGINT;
       value.m_integer = src.m_value.m_integer;
 
       return (DB_SUCCESS);
-
     case PULSETEN_TYPE_DOUBLE:
       dst.m_data_type = data_type_t::DOUBLE;
       value.m_double = src.m_value.m_double;
 
       return (DB_SUCCESS);
-
     case PULSETEN_TYPE_TIMESTAMP:
       if (src.m_value.m_integer < QUERY_MIN_PARAM_TIME_US) {
         return (db_status_t(DB_INVALID_ARGUMENT, "time is out of range"));
@@ -903,7 +901,6 @@ static db_status_t api_convert_param(const pulseten_param_t &src,
       value.m_integer = src.m_value.m_integer;
 
       return (DB_SUCCESS);
-
     case PULSETEN_TYPE_VARCHAR: {
       const char *data = src.m_value.m_string.m_data;
       const size_t len = src.m_value.m_string.m_length;

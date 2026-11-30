@@ -436,11 +436,42 @@ db_status_t os_dir_sync(const char *path) {
   return (close_err);
 }
 
-/** fsync() an open directory, retrying EINTR. */
+#ifdef __APPLE__
+#ifdef PT_TESTING
+thread_local int (*os_test_dir_fullsync)(int) = nullptr;
+#endif
+
+static int os_dir_fullsync(os_file_t dir) {
+#ifdef PT_TESTING
+  if (os_test_dir_fullsync != nullptr) {
+    return (os_test_dir_fullsync(dir));
+  }
+#endif
+  return (fcntl(dir, F_FULLFSYNC));
+}
+#endif
+
+/** Sync an open directory, retrying EINTR. On macOS, fsync() leaves the entry
+in the drive's cache, so ask for F_FULLFSYNC as file syncs do. */
 db_status_t os_dir_sync_open(os_file_t dir) {
-  if (os_fsync(dir) != 0) {
-    return (os_error(errno));
+  int ret;
+
+#if defined(__APPLE__)
+  do {
+    ret = os_dir_fullsync(dir);
+  } while (ret != 0 && errno == EINTR);
+
+  if (ret == 0) {
+    return (DB_SUCCESS);
   }
 
-  return (DB_SUCCESS);
+  /* Some file systems do not support F_FULLFSYNC; fall back to fsync. */
+  if (errno != ENOTSUP && errno != EINVAL) {
+    return (os_error(errno));
+  }
+#endif /* defined(__APPLE__) */
+
+  ret = os_fsync(dir);
+
+  return (ret == 0 ? DB_SUCCESS : os_error(errno));
 }

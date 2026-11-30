@@ -7,7 +7,7 @@
  *    Tests for WAL files: rotation, recovery across files, purging while
  *    appends run, and damaged or missing files.
  *
- * Covers: src/wal/wal.cc, src/wal/wal_recovery.cc
+ * Covers: src/wal/wal.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -32,7 +32,6 @@
 #include "test_util.h"
 #include "test_wal.h"
 #include "ut.h"
-#include "wal_recovery.h"
 
 /** Small files, so that a few records rotate. */
 static const uint64_t FILE_SIZE_BYTES = 300;
@@ -153,8 +152,8 @@ static void test_rotation() {
   return;
 }
 
-/** Purging deletes the closed files whose records are all stored, never
-the current one. */
+/** Purging deletes the files whose records are all stored; a fully stored
+current file is replaced by an empty one first. */
 static void test_purge() {
   test_dir_t dir;
   wal *log = nullptr;
@@ -189,10 +188,10 @@ static void test_purge() {
   CHECK(recovery.m_first_seq == after.front());
   CHECK(has_range(c, after.front(), 40));
 
-  /* With everything stored, only the current file remains. */
+  /* With everything stored, only a new empty file remains. */
   CHECK(wal::open(dir.m_path, nullptr, nullptr, &log, recovery).ok());
   CHECK(log->purge(40).ok());
-  CHECK(files(dir).size() == 1);
+  CHECK(files(dir) == std::vector<uint64_t>({41}));
 
   append_upto(*log, 41, 45);
   CHECK(wal::destroy(log).ok());

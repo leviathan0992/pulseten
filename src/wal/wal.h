@@ -26,7 +26,6 @@
 #include "os_file.h"
 #include "ut.h"
 #include "ut_debug.h"
-#include "wal_recovery.h"
 
 /* ========================== On-disk format ========================== */
 
@@ -129,6 +128,35 @@ struct wal_record_t {
   size_t m_payload_bytes{0};
 };
 
+/** Called once per recovered record that needs replay, in sequence order.
+@param[in]  ctx      caller context
+@param[in]  payload  record payload, valid only during the call
+@return DB_SUCCESS to continue; any other code stops recovery with it */
+typedef db_status_t (*wal_replay_callback_t)(void *ctx, batch_seq_t seq,
+                                             const unsigned char *payload,
+                                             size_t len);
+
+/** Result of recovering a whole WAL, or one file of it. */
+struct wal_recovery_t {
+  /** WAL id from the file headers. */
+  uint64_t m_wal_id{0};
+
+  /** Sequence number of the first record the WAL still has; records
+  before it were in files that were removed. */
+  batch_seq_t m_first_seq{0};
+
+  /** Sequence number of the last valid record; m_first_seq - 1 if there is
+  none. */
+  batch_seq_t m_last_seq{0};
+
+  /** End of the last valid record in the last file; new records are
+  appended here. */
+  uint64_t m_end_offset{0};
+
+  /** Bytes to discard after m_end_offset in the newest file. */
+  uint64_t m_tail_bytes{0};
+};
+
 /** List published WAL files in sequence order.
 @param[in]   dir              existing WAL directory
 @param[out]  file_first_seqs  sorted first record sequences; empty if no files
@@ -167,11 +195,11 @@ class wal final : private ut_noncopyable {
   ~wal();
 
   /** Create a WAL and durably publish its first file.
-  @param[in] dir non-NULL existing directory with no WAL
-  @param[out] out new handle, or NULL on failure
-  @param[in] wal_id identity; 0 generates one
-  @param[in] sync sync every appended group before returning
-  @param[in] file_size_bytes rotation threshold for this open
+  @param[in]   dir              non-NULL existing directory with no WAL
+  @param[out]  out              new handle, or NULL on failure
+  @param[in]   wal_id           identity; 0 generates one
+  @param[in]   sync             sync every appended group before returning
+  @param[in]   file_size_bytes  rotation threshold for this open
   @return DB_SUCCESS, DB_INVALID_ARGUMENT if files already exist,
     DB_IO_ERROR or DB_OUT_OF_MEMORY */
   static db_status_t create(
@@ -182,20 +210,31 @@ class wal final : private ut_noncopyable {
   Invalid file headers and damage in earlier files fail recovery.
   Validate required_seq before truncating; failures during replay leave files
   unchanged.
-  @param[in] dir non-NULL existing WAL directory
-  @param[in] apply callback for each recovered record; may be NULL
-  @param[out] out new handle, or NULL on failure
-  @param[out] recovery recovered boundaries and identity; valid on success
-  @param[in] expected_id expected identity; 0 disables the identity check
-  @param[in] sync sync every appended group
-  @param[in] file_size_bytes rotation threshold for this open
-  @param[in] required_seq minimum recovered sequence, such as the stored F
+  @param[in]   dir              non-NULL existing WAL directory
+  @param[in]   apply            callback for each recovered record; may be NULL
+  @param[out]  out              new handle, or NULL on failure
+  @param[out]  recovery         recovered boundaries and identity; valid on
+                                success
+  @param[in]   expected_id      expected identity; 0 disables the identity check
+  @param[in]   sync             sync every appended group
+  @param[in]   file_size_bytes  rotation threshold for this open
+  @param[in]   required_seq     minimum recovered sequence, such as the stored F
   @return DB_SUCCESS, an I/O/corruption/allocation error, or callback failure */
   static db_status_t open(
       const char *dir, wal_replay_callback_t apply, void *ctx, wal **out,
       wal_recovery_t &recovery, uint64_t expected_id = 0, bool sync = true,
       uint64_t file_size_bytes = WAL_DEFAULT_FILE_SIZE_BYTES,
       batch_seq_t required_seq = 0);
+
+  /** Replay one open file in order, without closing or modifying it.
+  Only the last file may have an invalid suffix. Check only record framing
+  through stored_seq. A nonzero expected_id must match the file header.
+  The caller discards records already applied if replay fails. */
+  static db_status_t replay(os_file_t file, batch_seq_t first_seq, bool is_last,
+                            wal_replay_callback_t apply, void *ctx,
+                            wal_recovery_t &recovery,
+                            batch_seq_t stored_seq = 0,
+                            uint64_t expected_id = 0);
 
   /** Append one complete group with consecutive, caller-assigned sequences.
   Only one caller appends at a time; sync and purge may run concurrently.
@@ -213,8 +252,9 @@ class wal final : private ut_noncopyable {
   /** Sync earlier appended groups, excluding append and rotation. */
   db_status_t sync();
 
-  /** Remove closed files whose records are all stored, after syncing the
-  active file. REQUIRES: no other purge runs concurrently. */
+  /** Remove files whose records are all stored, after syncing the active
+  file. A fully stored active file is first replaced by an empty one.
+  REQUIRES: no other purge runs concurrently. */
   db_status_t purge(batch_seq_t flushed_seq);
 
   /** Copy the file count and, in test builds, the write counters. */
@@ -327,6 +367,7 @@ class wal final : private ut_noncopyable {
 #ifdef PT_TESTING
   /** Records and groups written successfully by this handle. */
   uint64_t m_records_written{0};
+
   uint64_t m_groups_written{0};
 #endif
 };

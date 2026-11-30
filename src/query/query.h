@@ -15,7 +15,7 @@
  *
  *   SELECT c0 AS "time", c1 AS "host", ... FROM _pt_t1_p490896
  *   UNION ALL ...
- *   UNION ALL SELECT "time", "host", ... FROM _pt_memtable_scan(<token>, 'cpu')
+ *   UNION ALL SELECT "time", "host", ... FROM _pt_memtable_scan('cpu')
  *
  * DuckDB's own optimizer and executor run the result: filters and
  * projections reach the partition scans, which skip data with their zone
@@ -56,7 +56,7 @@
 
 #include "db_schema.h"
 #include "memtable.h"
-#include "store.h"
+#include "storage.h"
 #include "ut.h"
 
 /** Most rows one fetch returns: one DuckDB vector. */
@@ -74,30 +74,6 @@ struct query_range_t {
 
 /** Time ranges by normalized table name; an absent table is unbounded. */
 typedef std::map<std::string, query_range_t> query_ranges_t;
-
-/** A table as one query sees it. */
-struct query_table_t {
-  /** Fixed hours covered by this table's stored partitions. */
-  uint32_t m_partition_duration_hours{STORE_DEFAULT_PARTITION_HOURS};
-
-  /** Retention cutoff fixed for this query; INT64_MIN means unlimited. */
-  int64_t m_cutoff_us{INT64_MIN};
-
-  /** Logical columns visible in the snapshot. */
-  schema_t m_schema;
-
-  /** Stored partitions. */
-  std::vector<store_partition_t> m_partitions;
-
-  /** Pinned memtable interval; NULL if this table has no in-memory rows. */
-  const memtable::snapshot_t *m_memtable_snapshot{nullptr};
-};
-
-/** Stored and in-memory data visible to one query. */
-struct query_snapshot_t {
-  /** Tables by normalized name. */
-  std::map<std::string, query_table_t> m_tables;
-};
 
 /** One value of a result. */
 struct query_value_t {
@@ -173,9 +149,11 @@ db_status_t query_init(duckdb_connection conn);
 /** One SELECT and the values of its parameters, from its text to DuckDB:
 
   parse()    DuckDB parses the text into a syntax tree.
+
   analyze()  PulseTen reads the tree: whether it may run, which tables it
              reads, and at which times. The caller then locks the tables and
              takes the snapshot.
+
   submit()   DuckDB gets the tree and the values, binds and plans them.
 
 The tree that is checked is the one that runs. Values join it only in submit(),
@@ -439,9 +417,6 @@ class query_registry final : private ut_noncopyable {
   /** Prefer a recorded callback failure over DuckDB's text for it. */
   db_status_t restore_error(uint64_t token, const db_status_t &status);
 
-  /** Find a query in the token index. */
-  const query_snapshot_t *find_by_token(uint64_t token);
-
  private:
   /* ======================= Registered queries ======================= */
 
@@ -464,6 +439,12 @@ Call once during db opening, before registering the table replacement callback.
 @return DB_SUCCESS or DB_ERROR if DuckDB refuses registration */
 db_status_t query_install_memtable_scan(duckdb_connection conn);
 
+/** Find the query registered on the binding connection.
+@param[out]  token  query token for reporting callback errors if found
+@return the query snapshot, or NULL if the connection has no registered query */
+const query_snapshot_t *query_memtable_bind_snapshot(duckdb_bind_info info,
+                                                     uint64_t &token);
+
 /** Let DuckDB share memtable scans between equal subplans.
 Call before registering the table function. */
 void query_wrap_memtable_bind(duckdb_table_function function);
@@ -478,7 +459,7 @@ time range, and its memtable batches.
 @param[in]  name   normalized table name
 @param[in]  range  times the query may read from the table
 @return the SQL text */
-std::string query_build_scan_sql(uint64_t token, const std::string &name,
+std::string query_build_scan_sql(const std::string &name,
                                  const query_table_t &table,
                                  const query_range_t &range);
 

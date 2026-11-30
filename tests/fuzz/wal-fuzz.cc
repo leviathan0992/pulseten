@@ -170,7 +170,7 @@ fuzz_recovery_t predict_recovery(const fuzz_bytes_t &data, uint64_t first,
 /** Expected callback order and optional replay failure. */
 struct fuzz_collector_t {
   /** Expected records, retained by the test. */
-  const std::vector<fuzz_record_t> &m_expected_records;
+  const std::vector<fuzz_record_t> *const m_expected_records;
 
   /** Callbacks successfully verified so far. */
   size_t m_replayed_records{0};
@@ -183,9 +183,9 @@ struct fuzz_collector_t {
 db_status_t check_replayed_record(void *ctx, batch_seq_t seq,
                                   const unsigned char *p, size_t n) {
   auto &c = *static_cast<fuzz_collector_t *>(ctx);
-  REQUIRE(c.m_replayed_records < c.m_expected_records.size());
+  REQUIRE(c.m_replayed_records < c.m_expected_records->size());
 
-  const auto &want = c.m_expected_records[c.m_replayed_records];
+  const auto &want = (*c.m_expected_records)[c.m_replayed_records];
   REQUIRE(seq == want.m_seq);
   REQUIRE(n == want.m_payload.size());
   REQUIRE(std::memcmp(p, want.m_payload.data(), n) == 0);
@@ -221,14 +221,13 @@ struct fuzz_file_t {
 void check_file_recovery(const fuzz_bytes_t &data, uint64_t first, bool last,
                          size_t fail_at = SIZE_MAX) {
   const fuzz_recovery_t want = predict_recovery(data, first, last);
-  fuzz_collector_t c{want.m_records, 0, fail_at};
+  fuzz_collector_t c{&want.m_records, 0, fail_at};
   fuzz_file_t file;
   file.write(data);
 
   wal_recovery_t recovery;
-  const auto status =
-      wal_file_reader(file.m_file)
-          .replay(first, last, check_replayed_record, &c, recovery);
+  const auto status = wal::replay(file.m_file, first, last,
+                                  check_replayed_record, &c, recovery);
 
   const bool failed_apply = fail_at < want.m_records.size();
   REQUIRE(status.code() == (failed_apply ? DB_ERROR : want.m_code));
@@ -495,7 +494,7 @@ void test_directory_recovery(fuzz_input_t in) {
     if (!(scenario == 3 && i == 1))
       dir.write_file(first + i, files[i]);
 
-  fuzz_collector_t c{wanted, 0, scenario == 7 ? size_t(1) : SIZE_MAX};
+  fuzz_collector_t c{&wanted, 0, scenario == 7 ? size_t(1) : SIZE_MAX};
   wal *log = nullptr;
   wal_recovery_t recovery;
   const auto status = wal::open(dir.m_path.c_str(), check_replayed_record, &c,
@@ -532,7 +531,7 @@ void test_directory_recovery(fuzz_input_t in) {
   REQUIRE(wal::destroy(log).ok());
   wanted.push_back({first + recovered, extra});
 
-  fuzz_collector_t again{wanted};
+  fuzz_collector_t again{&wanted};
   log = nullptr;
   REQUIRE(wal::open(dir.m_path.c_str(), check_replayed_record, &again, &log,
                     recovery, FUZZ_WAL_ID, false)
@@ -565,7 +564,7 @@ void test_write_failure(fuzz_input_t in) {
   REQUIRE(want.m_code == DB_SUCCESS);
   REQUIRE(want.m_records.size() == (partial ? 0 : 1));
 
-  fuzz_collector_t c{want.m_records};
+  fuzz_collector_t c{&want.m_records};
   wal_recovery_t recovery;
   REQUIRE(wal::open(dir.m_path.c_str(), check_replayed_record, &c, &log,
                     recovery, FUZZ_WAL_ID, false)
@@ -667,7 +666,7 @@ extern "C" void wal_fuzz_boundary_tests() {
   }
 
   wal_recovery_t recovery;
-  REQUIRE(wal_file_reader(OS_FILE_CLOSED)
-              .replay(1, true, nullptr, nullptr, recovery)
-              .code() == DB_IO_ERROR);
+  REQUIRE(
+      wal::replay(OS_FILE_CLOSED, 1, true, nullptr, nullptr, recovery).code() ==
+      DB_IO_ERROR);
 }

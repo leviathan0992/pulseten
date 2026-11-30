@@ -32,6 +32,8 @@ env:
 jobs:
   check:
     name: Check version and CI
+    outputs:
+      source: ${{ steps.ci.outputs.source }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -51,8 +53,9 @@ jobs:
             exit 1
           fi
           for tag in "v$VERSION" "go/v$VERSION"; do
-            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-              echo "tag $tag already exists" >&2
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null &&
+                ! git diff --quiet "refs/tags/$tag" HEAD -- . ':!go/go.mod' ':!go/go.sum'; then
+              echo "tag $tag has different source" >&2
               exit 1
             fi
           done
@@ -71,10 +74,12 @@ jobs:
       # The release commits made by publish-go change only go.mod and go.sum,
       # and do not start CI, so look at the last commit that changed more.
       - name: Require a successful CI run
+        id: ci
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           commit=$(git log -1 --format=%H -- . ':!go/go.mod' ':!go/go.sum')
+          echo "source=$commit" >> "$GITHUB_OUTPUT"
           passed=$(gh run list --workflow ci.yml --branch main --event push \
             --commit "$commit" --status success --json databaseId --jq length)
           if [ "$passed" = 0 ]; then
@@ -131,6 +136,7 @@ jobs:
           name: ${{ matrix.platform }}
           path: dist/${{ matrix.platform }}
           retention-days: 7
+          overwrite: true
 
   # manylinux_2_28 builds against glibc 2.28. Its own GCC 14 needs a newer
   # libstdc++ than Debian 12 and Ubuntu 22.04 have, so build with GCC 12. The
@@ -196,6 +202,7 @@ jobs:
           name: ${{ matrix.platform }}
           path: dist/${{ matrix.platform }}
           retention-days: 7
+          overwrite: true
 
   # Alpine 3.20 has musl 1.2.5 and GCC 13. Its compiler must not be newer than
   # the ones users link with. JavaScript actions do not run in Alpine containers
@@ -240,17 +247,23 @@ jobs:
           name: ${{ matrix.platform }}
           path: dist/${{ matrix.platform }}
           retention-days: 7
+          overwrite: true
 
   publish-libs:
     name: Publish prebuilt libraries
-    needs: [build-macos, build-linux, build-musl]
+    needs: [check, build-macos, build-linux, build-musl]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.LIBS_REPO }}
           token: ${{ secrets.GO_LIBS_TOKEN }}
           path: libs
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -258,29 +271,16 @@ jobs:
 
       - name: Commit and tag
         working-directory: libs
+        env:
+          RELEASE_SOURCE: ${{ needs.check.outputs.source }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for platform in $PLATFORMS; do
-            if git ls-remote --exit-code --tags origin "refs/tags/$platform/v$VERSION" >/dev/null; then
-              echo "tag $platform/v$VERSION already exists" >&2
-              exit 1
-            fi
-            rm -rf "$platform"
-            cp -R "../dist/$platform" "$platform"
-            cp LICENSE THIRD_PARTY_NOTICES.md "$platform/"
-          done
-          git add -A
-          git commit -m "Release v$VERSION"
-          for platform in $PLATFORMS; do
-            git tag "$platform/v$VERSION"
-          done
-          git push origin HEAD:main
-          git push origin $(for p in $PLATFORMS; do echo "refs/tags/$p/v$VERSION"; done)
+          bash ../source/scripts/publish_go_release.sh libs ../dist
 
   publish-go:
     name: Tag the release
-    needs: publish-libs
+    needs: [check, publish-libs]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -307,16 +307,23 @@ jobs:
           done
           go mod tidy
 
+      - name: Verify the binding against the published dependencies
+        working-directory: go
+        env:
+          GOWORK: "off"
+          GOPROXY: direct
+          GONOSUMDB: github.com/leviathan0992
+          GOFLAGS: -mod=readonly
+          PKG_CONFIG: "false"
+        run: go test -race -count=1 ./...
+
       - name: Commit and tag
+        env:
+          RELEASE_SOURCE: ${{ needs.check.outputs.source }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add go/go.mod go/go.sum
-          git commit -m "go: require prebuilt libraries v$VERSION"
-          git tag "v$VERSION"
-          git tag "go/v$VERSION"
-          git push origin HEAD:main
-          git push origin "refs/tags/v$VERSION" "refs/tags/go/v$VERSION"
+          bash scripts/publish_go_release.sh go
 
   verify:
     name: Verify go get on ${{ matrix.container || matrix.os }} (${{ matrix.os }})

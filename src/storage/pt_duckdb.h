@@ -10,7 +10,7 @@
  * Result handles are destroyed only after the diagnostic has been copied.
  * Other helpers return values or void.
  *
- * DuckDB types are shared by the store, db and query modules;
+ * DuckDB types are shared by the storage, db and query modules;
  * the public C API in pulseten.h does not expose them.
  *
  *-------------------------------------------------------------------------
@@ -36,7 +36,7 @@ constexpr uint64_t PT_DUCKDB_MAX_MEMORY_LIMIT_BYTES = uint64_t{1} << 53;
 constexpr uint32_t PT_DUCKDB_MAX_THREADS = 1024;
 
 /** Read the effective memory_limit in bytes before publishing the database. */
-uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection connection);
+uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection conn);
 
 /** Convert a typed DuckDB failure while retaining its diagnostic.
 @return the internal failure category and owned message */
@@ -66,7 +66,7 @@ class pt_duckdb_session final : private ut_noncopyable {
   db_status_t commit();
 
  private:
-  friend class store;
+  friend class storage;
 
   /** Connection used by this session. */
   duckdb_connection m_connection{nullptr};
@@ -99,6 +99,12 @@ UBIGINT and VARCHAR.
   non-NULL value with an unsupported column type */
 db_status_t pt_duckdb_exec(duckdb_connection conn, const std::string &sql,
                            pt_duckdb_rows_t &rows);
+
+/** Run a query whose result is exactly one non-NULL integer or boolean.
+@return DB_SUCCESS, a failure of pt_duckdb_exec(), or DB_CORRUPTION when the
+  result is not one non-NULL value */
+db_status_t pt_duckdb_query_integer(duckdb_connection conn,
+                                    const std::string &sql, int64_t &value);
 
 /** Quote a string as an SQL literal, escaping embedded quotes. */
 std::string pt_duckdb_literal(const std::string &name);

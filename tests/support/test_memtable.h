@@ -19,28 +19,16 @@
 #include "db_schema.h"
 #include "db_table.h"
 #include "memtable.h"
-#include "test_db_tables_access.h"
+#include "storage.h"
+#include "test_storage_access.h"
 #include "test_util.h"
 #include "ut.h"
 
-/** Take a snapshot of every visible, unflushed write, as a query does: pin,
-then complete the pin at the current flushed boundary. */
-static inline void snapshot_all(memtable &mt, memtable::snapshot_t &snapshot) {
-  mt.pin_snapshot(snapshot);
-
-  memtable::stats_t stats;
-  mt.stats(stats);
-
-  CHECK(mt.align_snapshot(stats.m_flushed_seq, snapshot).ok());
-
-  return;
-}
-
 /** Resolve snapshot versions through the database-owned table directory. */
 static inline std::vector<schema_ref_t> snapshot_schemas(
-    const memtable::snapshot_t &snapshot, const db_tables &tables) {
+    const memtable::snapshot_t &snapshot, const storage &tables) {
   std::vector<schema_ref_t> current;
-  db_tables_test_access::collect_schemas(tables, current);
+  storage_test_access::collect_schemas(tables, current);
 
   std::vector<std::string> names;
 
@@ -49,12 +37,12 @@ static inline std::vector<schema_ref_t> snapshot_schemas(
   }
 
   std::map<std::string, schema_version_t> versions;
-  snapshot.m_owner->schema_versions(snapshot, names, versions);
+  snapshot.m_memtable->schema_versions(snapshot, names, versions);
 
   std::vector<schema_ref_t> schemas;
 
   for (const auto &[name, version] : versions) {
-    schemas.push_back(tables.find(name)->schema(version));
+    schemas.push_back(tables.find_table(name)->schema(version));
   }
 
   return (schemas);
@@ -62,17 +50,18 @@ static inline std::vector<schema_ref_t> snapshot_schemas(
 
 /** Read one table's schema within the protected interval. */
 static inline schema_ref_t snapshot_schema(const memtable::snapshot_t &snapshot,
-                                           const db_tables &tables,
+                                           const storage &tables,
                                            const std::string &name) {
   std::map<std::string, schema_version_t> versions;
-  snapshot.m_owner->schema_versions(snapshot, {name}, versions);
+  snapshot.m_memtable->schema_versions(snapshot, {name}, versions);
 
-  return (versions.empty() ? nullptr
-                           : tables.find(name)->schema(versions.at(name)));
+  return (versions.empty()
+              ? nullptr
+              : tables.find_table(name)->schema(versions.at(name)));
 }
 
 /** A standalone test owns its table directory separately from its memtable.
-Production uses the same db_tables reservation and version-resolution paths. */
+Production uses the same storage reservation and version-resolution paths. */
 class test_memtable final : private ut_noncopyable {
  public:
   typedef memtable::snapshot_t snapshot_t;
@@ -109,35 +98,37 @@ class test_memtable final : private ut_noncopyable {
   operator memtable &() { return (*m_memtable); }
 
   /** Return the schema directory associated with this memtable. */
-  const db_tables &tables() const { return (m_tables); }
+  const storage &tables() const { return (m_storage); }
 
   /** Retain a table's current schema, or return NULL if absent. */
   schema_ref_t find_schema(const std::string &name) const {
-    const db_table *table = m_tables.find(name);
+    const db_table *table = m_storage.find_table(name);
 
     return (table == nullptr ? nullptr : table->schema());
   }
 
   /** Restore a schema in the fixture's table directory. */
   db_status_t restore_schema(const schema_t &schema) {
-    return (m_tables.restore_schema(schema));
+    return (storage_test_access::restore_schema(m_storage, schema));
   }
 
   /** Retain the current schema of every initialized table. */
   void collect_schemas(std::vector<schema_ref_t> &schemas) const {
-    db_tables_test_access::collect_schemas(m_tables, schemas);
+    storage_test_access::collect_schemas(m_storage, schemas);
   }
 
   /** Reserve a batch together with its table-owned schema version. */
   db_status_t reserve(batch_seq_t seq, ingest_plan_t &plan) {
     db_table *table = nullptr;
-    if (const db_status_t err =
-            m_tables.find_or_create(plan.m_batch.m_table_name, table);
+    if (const db_status_t err = storage_test_access::find_or_create_table(
+            m_storage, plan.m_batch.m_table_name, table);
         !err.ok()) {
       return (err);
     }
 
-    return (table->reserve_write(*m_memtable, seq, plan));
+    return (storage_test_access::restore_write(
+        m_storage, *table, m_memtable, seq, plan,
+        STORAGE_DEFAULT_PARTITION_HOURS));
   }
 
   /** Make the reserved prefix visible through the given sequence. */
@@ -157,14 +148,9 @@ class test_memtable final : private ut_noncopyable {
     return (m_memtable->collect_unflushed(entries));
   }
 
-  /** Pin the memtable interval before fixing the stored snapshot. */
+  /** Pin the currently visible, unflushed batches. */
   void pin_snapshot(snapshot_t &snapshot) {
     m_memtable->pin_snapshot(snapshot);
-  }
-
-  /** Align a pinned interval with the stored transaction's boundary. */
-  db_status_t align_snapshot(batch_seq_t seq, snapshot_t &snapshot) {
-    return (m_memtable->align_snapshot(seq, snapshot));
   }
 
   /** Release a pinned interval and allow its batches to be reclaimed. */
@@ -181,7 +167,7 @@ class test_memtable final : private ut_noncopyable {
     schemas.clear();
 
     for (const auto &[name, version] : versions) {
-      schemas.push_back(m_tables.find(name)->schema(version));
+      schemas.push_back(m_storage.find_table(name)->schema(version));
     }
   }
 
@@ -193,7 +179,7 @@ class test_memtable final : private ut_noncopyable {
 
  private:
   /** Own schema versions before and after individual batches are retired. */
-  db_tables m_tables;
+  storage m_storage;
 
   /** Batch storage, destroyed before the table directory. */
   memtable *m_memtable{nullptr};
@@ -217,12 +203,12 @@ static inline schema_ref_t snapshot_schema(const test_memtable &mt,
 static inline std::vector<const batch_t *> snapshot_batches(
     const memtable::snapshot_t &snapshot, const std::string &table_name) {
   std::vector<const batch_t *> result;
-  batch_seq_t seq = snapshot.m_base_seq;
+  batch_seq_t seq = snapshot.m_flushed_seq;
 
   while (seq < snapshot.m_visible_seq) {
     const batch_t *batches[7];
     const size_t count =
-        snapshot.m_owner->scan_batches(snapshot, table_name, seq, batches,
+        snapshot.m_memtable->scan_batches(snapshot, table_name, seq, batches,
                                        sizeof(batches) / sizeof(batches[0]));
     result.insert(result.end(), batches, batches + count);
   }

@@ -19,8 +19,8 @@
  *   - nothing else is present, and nothing present before is lost.
  * Ids are never reused, so each write can be told apart.
  *
- * Covers: src/db/db.cc, src/wal/wal.cc, src/store/store.cc,
- *         src/store/pt_duckdb.cc, src/memtable/memtable.cc
+ * Covers: src/db/db.cc, src/wal/wal.cc, src/storage/storage.cc,
+ *         src/storage/pt_duckdb.cc, src/memtable/memtable.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -75,15 +75,15 @@ struct model_fault_t {
 static const model_fault_t model_faults[] = {
     {"wal.partial_write", DB_IO_ERROR}, {"wal.sync", DB_IO_ERROR},
     {"wal.write_header", DB_IO_ERROR},  {"wal.purge", DB_IO_ERROR},
-    {"store.append", DB_ERROR},         {"store.append", DB_OUT_OF_MEMORY},
-    {"store.commit", DB_IO_ERROR},      {"store.rollback", DB_ERROR},
+    {"storage.append", DB_ERROR},       {"storage.append", DB_OUT_OF_MEMORY},
+    {"storage.commit", DB_IO_ERROR},    {"storage.rollback", DB_ERROR},
 };
 
 /** Points armed only for an open. */
 static const model_fault_t model_open_faults[] = {
     {"wal.truncate", DB_IO_ERROR},
     {"wal.write_header", DB_IO_ERROR},
-    {"store.commit", DB_IO_ERROR},
+    {"storage.commit", DB_IO_ERROR},
 };
 
 /** Kinds of child reports. */

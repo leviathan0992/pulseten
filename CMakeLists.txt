@@ -92,8 +92,8 @@ endfunction()
 
 pulseten_add_module(ut ut.cc)
 pulseten_add_module(os os_file.cc)
-pulseten_add_module(wal wal.cc wal_recovery.cc)
-pulseten_add_module(store pt_duckdb.cc store.cc)
+pulseten_add_module(wal wal.cc)
+pulseten_add_module(storage pt_duckdb.cc storage.cc)
 pulseten_add_module(memtable memtable.cc)
 pulseten_add_module(ingest ingest.cc)
 pulseten_add_module(db db.cc db_directory.cc db_table.cc db_batch.cc db_schema.cc)
@@ -157,7 +157,7 @@ if(BUILD_TESTING)
   target_compile_definitions(pulseten_testlib PUBLIC PT_TESTING)
 
   add_library(pulseten_test_support STATIC
-    tests/support/test_db_access.cc tests/support/test_store_access.cc)
+    tests/support/test_db_access.cc tests/support/test_storage_access.cc)
   target_include_directories(pulseten_test_support PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/support")
   target_compile_options(pulseten_test_support PRIVATE ${PULSETEN_CXX_FLAGS})
@@ -188,7 +188,7 @@ if(BUILD_TESTING)
   pulseten_add_test(tests/foundation/ut_debug-t.cc pulseten_test_support)
   pulseten_add_test(tests/foundation/ut_event-t.cc)
   pulseten_add_test(tests/foundation/ut_new-t.cc)
-  pulseten_add_test(tests/foundation/os_file-t.cc)
+  pulseten_add_test(tests/foundation/os_file-t.cc pulseten_testlib)
 
   # Write path: input checks, WAL payloads, the memtable and database writes.
   pulseten_add_test(tests/write/ingest-t.cc)
@@ -201,8 +201,8 @@ if(BUILD_TESTING)
   pulseten_add_test(tests/wal/wal_file-t.cc)
   pulseten_add_test(tests/wal/wal_recovery-t.cc)
 
-  # Storage: the DuckDB store, flushes and retention.
-  pulseten_add_test(tests/storage/store-t.cc pulseten_test_support)
+  # Storage: DuckDB transactions, flushes and retention.
+  pulseten_add_test(tests/storage/storage-t.cc pulseten_test_support)
   pulseten_add_test(tests/storage/flush-t.cc pulseten_test_support)
   pulseten_add_test(tests/storage/flusher-t.cc pulseten_test_support)
   pulseten_add_test(tests/storage/retention-t.cc pulseten_test_support)

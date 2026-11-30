@@ -77,14 +77,14 @@ static void test_callback_release(bool replace) {
 /** Copying the registered function may configure the same test context. */
 struct reentrant_copy_t {
   /** Enables reentry for the execution copy. */
-  const bool &m_active;
+  const bool *const m_active;
 
   /** Keep the activation flag for subsequent execution copies. */
-  explicit reentrant_copy_t(const bool &active) : m_active(active) {}
+  explicit reentrant_copy_t(const bool *active) : m_active(active) {}
 
   /** Exercise copy construction outside the context mutex. */
   reentrant_copy_t(const reentrant_copy_t &other) : m_active(other.m_active) {
-    if (m_active) {
+    if (*m_active) {
       ut_debug_global().arm("copied", DB_IO_ERROR);
     }
   }
@@ -101,7 +101,7 @@ static void test_callback_copy_reentry() {
     ut_debug &debug = ut_debug_global();
     bool active = false;
 
-    debug.set("point", reentrant_copy_t(active), 1);
+    debug.set("point", reentrant_copy_t(&active), 1);
     active = true;
 
     UT_DEBUG_SYNC("point");
@@ -131,27 +131,27 @@ struct callback_copy_state_t {
 /** Read the original capture after a concurrent clear or replacement. */
 struct paused_copy_t {
   /** State kept alive until execution ends. */
-  callback_copy_state_t &m_state;
+  callback_copy_state_t *const m_state;
 
   /** Resource whose ownership must survive selection. */
   std::shared_ptr<int> m_resource;
 
   /** Construct the first callable before enabling the copy pause. */
-  paused_copy_t(callback_copy_state_t &state, std::shared_ptr<int> resource)
+  paused_copy_t(callback_copy_state_t *state, std::shared_ptr<int> resource)
       : m_state(state), m_resource(std::move(resource)) {}
 
   /** Delay reading the capture until its registration has been removed. */
   paused_copy_t(const paused_copy_t &other) : m_state(other.m_state) {
-    if (m_state.m_pause) {
-      m_state.m_entered.set();
-      m_state.m_resume.wait();
+    if (m_state->m_pause) {
+      m_state->m_entered.set();
+      m_state->m_resume.wait();
     }
 
     m_resource = other.m_resource;
   }
 
   /** Publish the original capture's value through the execution copy. */
-  void operator()() const { m_state.m_value = *m_resource; }
+  void operator()() const { m_state->m_value = *m_resource; }
 };
 
 /** Keep selected callbacks alive through concurrent clear or replacement. */
@@ -167,7 +167,7 @@ static void test_callback_copy_race(bool replace) {
       debug.arm("released", DB_IO_ERROR);
     });
 
-    debug.set("point", paused_copy_t(state, resource), 1);
+    debug.set("point", paused_copy_t(&state, resource), 1);
     resource.reset();
     state.m_pause = true;
 
@@ -429,11 +429,11 @@ static void test_database_controls() {
 
   CHECK(write_id(*a, 1).ok());
   CHECK(write_id(*b, 2).ok());
-  debug.arm("store.append", DB_OUT_OF_MEMORY);
+  debug.arm("storage.append", DB_OUT_OF_MEMORY);
   db::flush_info_t flushed;
   CHECK(b->flush(flushed).code() == DB_OUT_OF_MEMORY);
   CHECK(a->flush(flushed).ok());
-  CHECK_EQ(debug.failures("store.append"), uint64_t{1});
+  CHECK_EQ(debug.failures("storage.append"), uint64_t{1});
 
   debug.arm("wal.partial_write", DB_IO_ERROR);
   CHECK(write_id(*a, 3).code() == DB_OUTCOME_UNKNOWN);
@@ -445,7 +445,7 @@ static void test_database_controls() {
   db_close(b);
   REQUIRE(db_open(first_dir.m_path, deferred_flush_options(), &a).ok());
   CHECK_EQ(debug.failures("wal.write_header"), uint64_t{1});
-  CHECK_EQ(debug.failures("store.append"), uint64_t{1});
+  CHECK_EQ(debug.failures("storage.append"), uint64_t{1});
   CHECK_EQ(debug.failures("wal.partial_write"), uint64_t{1});
   db_close(a);
 

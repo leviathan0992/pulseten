@@ -73,6 +73,16 @@ static void test_drop_database() {
 
   db_close(active);
 
+  const std::string wal = path + "/" + wal_file_name(1);
+  const std::string init = wal + ".init";
+  REQUIRE(link(wal.c_str(), init.c_str()) == 0);
+  const std::string outside = parent.file("external-link");
+  REQUIRE(link(init.c_str(), outside.c_str()) == 0);
+  CHECK(db_drop_database(path.c_str()).code() == DB_INVALID_ARGUMENT);
+  CHECK(access((path + "/_pt_.duckdb").c_str(), F_OK) == 0);
+  CHECK(access(wal.c_str(), F_OK) == 0 && access(init.c_str(), F_OK) == 0);
+  REQUIRE(unlink(outside.c_str()) == 0);
+
   /* Include crash leftovers without replaying a damaged native WAL. */
   directory_fixture_file(path + "/_pt_.duckdb.wal", "damaged native WAL");
   directory_fixture_file(path + "/wal-00000000000000000002.pt.init",
@@ -350,7 +360,7 @@ static void test_initialization_cleanup() {
   test_dir_t parent;
   const std::string path = parent.file("database");
   auto options = *deferred_flush_options();
-  ut_debug_global().arm("store.commit", DB_IO_ERROR);
+  ut_debug_global().arm("storage.commit", DB_IO_ERROR);
 
   db *database = nullptr;
   CHECK(db_open(path.c_str(), &options, &database).code() ==
@@ -358,7 +368,7 @@ static void test_initialization_cleanup() {
   CHECK(database == nullptr);
   CHECK(access((path + "/_pt_.duckdb").c_str(), F_OK) == 0);
   REQUIRE(db_open(path.c_str(), &options, &database).ok());
-  CHECK(db_test_access::store_handle(*database).catalog().m_wal_id != 0);
+  CHECK(db_test_access::storage_handle(*database).catalog().m_wal_id != 0);
   db_close(database);
   CHECK(db_drop_database(path.c_str()).ok());
 

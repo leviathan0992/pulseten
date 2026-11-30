@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * query_memtable.cc
- *    _pt_memtable_scan(token, table): a DuckDB table function over the memtable
+ *    _pt_memtable_scan(table): a DuckDB table function over the memtable
  *    batches of a running query.
  *
  * It returns every column of the table's snapshot schema; DuckDB asks only
@@ -20,8 +20,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <map>
-#include <string>
 #include <vector>
 
 #include <duckdb.h>
@@ -50,10 +48,10 @@ struct query_memtable_bind_t {
 class query_memtable_scan_state final : private ut_noncopyable {
  public:
   /** Retain the projected columns selected by DuckDB. */
-  void init(duckdb_init_info info, const query_table_t &table);
+  void init(duckdb_init_info info, const query_table_t *table);
 
   /** Produce the next chunk and advance this scan's position. */
-  void scan(const query_table_t &table, duckdb_data_chunk output);
+  void scan(const query_table_t *table, duckdb_data_chunk output);
 
  private:
   /** Column ids, in output order. */
@@ -92,36 +90,31 @@ static void query_memtable_delete_state(void *p) {
   return;
 }
 
-/** Bind callback: find the query and table named by the parameters and
-declare the columns.
+/** Bind callback: find the named table in the current query and declare its
+columns.
 @param[in,out]  info  DuckDB binding context receiving columns, cardinality
                       and owned bind data */
 static void query_memtable_bind(duckdb_bind_info info) {
-  duckdb_value token_value = duckdb_bind_get_parameter(info, 0);
-  const uint64_t token = duckdb_get_uint64(token_value);
-  duckdb_destroy_value(&token_value);
-
-  duckdb_value name_value = duckdb_bind_get_parameter(info, 1);
-  char *name = duckdb_get_varchar(name_value);
-  duckdb_destroy_value(&name_value);
-
-  const query_snapshot_t *snapshot =
-      query_registry::instance().find_by_token(token);
+  uint64_t token = 0;
+  const query_snapshot_t *snapshot = query_memtable_bind_snapshot(info, token);
   const query_table_t *table = nullptr;
 
-  if (snapshot != nullptr && name != nullptr) {
-    std::map<std::string, query_table_t>::const_iterator it =
-        snapshot->m_tables.find(name);
+  if (snapshot != nullptr) {
+    duckdb_value name_value = duckdb_bind_get_parameter(info, 0);
+    char *name = duckdb_get_varchar(name_value);
+    duckdb_destroy_value(&name_value);
 
-    if (it != snapshot->m_tables.end()) {
-      table = &it->second;
+    if (name != nullptr) {
+      const auto it = snapshot->m_tables.find(name);
+      if (it != snapshot->m_tables.end()) {
+        table = &it->second;
+      }
     }
+
+    duckdb_free(name);
   }
 
-  duckdb_free(name);
-
-  /* Only the generated SQL of a running query names this function. */
-  if (table == nullptr) {
+  if (table == nullptr || table->m_memtable_snapshot == nullptr) {
     duckdb_bind_set_error(info, QUERY_MEMTABLE_SCAN_NAME " is internal");
 
     return;
@@ -162,10 +155,10 @@ static void query_memtable_bind(duckdb_bind_info info) {
 
 /** Record the projected columns; the scan runs on one thread. */
 void query_memtable_scan_state::init(duckdb_init_info info,
-                                     const query_table_t &table) {
-  ut_a(table.m_memtable_snapshot != nullptr);
+                                     const query_table_t *table) {
+  ut_a(table->m_memtable_snapshot != nullptr);
 
-  m_seq = table.m_memtable_snapshot->m_base_seq;
+  m_seq = table->m_memtable_snapshot->m_flushed_seq;
 
   const idx_t n = duckdb_init_get_column_count(info);
 
@@ -195,7 +188,7 @@ static void query_memtable_init(duckdb_init_info info) {
   const query_memtable_bind_t *bind =
       static_cast<const query_memtable_bind_t *>(
           duckdb_init_get_bind_data(info));
-  state->init(info, *bind->m_table.load(std::memory_order_acquire));
+  state->init(info, bind->m_table.load(std::memory_order_acquire));
 
   duckdb_init_set_max_threads(info, 1);
   duckdb_init_set_init_data(info, state, query_memtable_delete_state);
@@ -270,9 +263,9 @@ static void query_memtable_copy_column(const batch_t &b, idx_t col_id,
 
 /** Fill one output chunk from the batches.
 @param[out]  output  next output chunk; size 0 marks the end */
-void query_memtable_scan_state::scan(const query_table_t &table,
+void query_memtable_scan_state::scan(const query_table_t *table,
                                      duckdb_data_chunk output) {
-  const memtable::snapshot_t &snapshot = *table.m_memtable_snapshot;
+  const memtable::snapshot_t &snapshot = *table->m_memtable_snapshot;
   const idx_t capacity = duckdb_vector_size();
   idx_t filled = 0;
 
@@ -282,8 +275,8 @@ void query_memtable_scan_state::scan(const query_table_t &table,
         break;
       }
 
-      m_batch_count = snapshot.m_owner->scan_batches(
-          snapshot, table.m_schema.m_name, m_seq, m_batches,
+      m_batch_count = snapshot.m_memtable->scan_batches(
+          snapshot, table->m_schema.m_name, m_seq, m_batches,
           sizeof(m_batches) / sizeof(m_batches[0]));
       m_batch_index = 0;
       if (m_batch_count == 0) {
@@ -291,22 +284,22 @@ void query_memtable_scan_state::scan(const query_table_t &table,
       }
     }
 
-    const batch_t *b = m_batches[m_batch_index];
-    ut_a(m_row_index < b->m_row_count);
+    const batch_t &b = *m_batches[m_batch_index];
+    ut_a(m_row_index < b.m_row_count);
 
-    const idx_t left = b->m_row_count - m_row_index;
+    const idx_t left = b.m_row_count - m_row_index;
     const idx_t n = left < capacity - filled ? left : capacity - filled;
 
     for (size_t i = 0; i < m_column_ids.size(); ++i) {
       duckdb_vector out = duckdb_data_chunk_get_vector(output, i);
-      query_memtable_copy_column(*b, m_column_ids[i], m_row_index, n, out,
+      query_memtable_copy_column(b, m_column_ids[i], m_row_index, n, out,
                                  filled);
     }
 
     filled += n;
     m_row_index += static_cast<uint32_t>(n);
 
-    if (m_row_index == b->m_row_count) {
+    if (m_row_index == b.m_row_count) {
       m_batch_index++;
       m_row_index = 0;
     }
@@ -326,7 +319,7 @@ static void query_memtable_scan(duckdb_function_info info,
   query_memtable_scan_state *state = static_cast<query_memtable_scan_state *>(
       duckdb_function_get_init_data(info));
 
-  state->scan(*bind->m_table.load(std::memory_order_acquire), output);
+  state->scan(bind->m_table.load(std::memory_order_acquire), output);
 
   return;
 }
@@ -337,15 +330,11 @@ db_status_t query_install_memtable_scan(duckdb_connection conn) {
 
   duckdb_table_function_set_name(function, QUERY_MEMTABLE_SCAN_NAME);
 
-  duckdb_logical_type token_type =
-      duckdb_create_logical_type(DUCKDB_TYPE_UBIGINT);
   duckdb_logical_type name_type =
       duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
 
-  duckdb_table_function_add_parameter(function, token_type);
   duckdb_table_function_add_parameter(function, name_type);
 
-  duckdb_destroy_logical_type(&token_type);
   duckdb_destroy_logical_type(&name_type);
 
   duckdb_table_function_set_bind(function, query_memtable_bind);

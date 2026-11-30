@@ -165,7 +165,7 @@ for these points.
 @param[out]  plan    the plan; empty on failure
 @return DB_SUCCESS, DB_INVALID_ARGUMENT, DB_SCHEMA_CONFLICT or
   DB_LIMIT_EXCEEDED */
-db_status_t ingest_plan(const schema_t *schema, const std::string &table_name,
+db_status_t ingest_plan(const schema_t *schema, const std::string *table_name,
                         const ingest_point_t *points, uint32_t n_points,
                         ingest_plan_t &plan);
 

@@ -65,7 +65,7 @@ db_status_t pt_duckdb_session::begin() {
 
 /** Roll back a failed operation without losing its original diagnostic. */
 db_status_t pt_duckdb_session::rollback(db_status_t cause) {
-  db_status_t rollback = UT_DEBUG_FAULT("store.rollback");
+  db_status_t rollback = UT_DEBUG_FAULT("storage.rollback");
   if (rollback.ok()) {
     rollback = pt_duckdb_exec(m_connection, "ROLLBACK");
   }
@@ -83,7 +83,7 @@ db_status_t pt_duckdb_session::rollback(db_status_t cause) {
 /** Commit a transaction without allowing diagnostic failures to change its
 outcome classification. */
 db_status_t pt_duckdb_session::commit() {
-  db_status_t status = UT_DEBUG_FAULT("store.commit");
+  db_status_t status = UT_DEBUG_FAULT("storage.commit");
   if (status.ok()) {
     status = pt_duckdb_exec(m_connection, "COMMIT");
   }
@@ -247,6 +247,24 @@ db_status_t pt_duckdb_exec(duckdb_connection conn, const std::string &sql) {
 db_status_t pt_duckdb_exec(duckdb_connection conn, const std::string &sql,
                            pt_duckdb_rows_t &rows) {
   return (pt_duckdb_exec_low(conn, sql, &rows));
+}
+
+/** Run a query and read its single integer value. */
+db_status_t pt_duckdb_query_integer(duckdb_connection conn,
+                                    const std::string &sql, int64_t &value) {
+  pt_duckdb_rows_t rows;
+  if (const db_status_t err = pt_duckdb_exec_low(conn, sql, &rows); !err.ok()) {
+    return (err);
+  }
+
+  if (rows.size() != 1 || rows[0].size() != 1 || rows[0][0].m_is_null) {
+    return (
+        db_status_t(DB_CORRUPTION, "expected one non-NULL value from: " + sql));
+  }
+
+  value = rows[0][0].m_integer;
+
+  return (DB_SUCCESS);
 }
 
 /** Quote an SQL string literal, escaping embedded quotes. */

@@ -11,9 +11,9 @@
  * owns schema definitions; this layer only retains version numbers.
  *
  * retire() advances the stored boundary after a flush commits in DuckDB.
- * Flushed batches covered by a registered query interval stay in the deque;
- * the others are freed, leaving empty slots until the prefix can be
- * removed. Batches never change once added.
+ * Flushed batches covered by a registered query interval stay indexed;
+ * empty blocks are freed independently of earlier snapshots. Batches never
+ * change once added.
  *
  * All functions are thread-safe unless noted.
  *
@@ -23,9 +23,9 @@
 #ifndef memtable_h
 #define memtable_h
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <map>
 #include <string>
 #include <utility>
@@ -38,16 +38,14 @@
 /** Owns batches and query interval registrations. */
 class memtable final : private ut_noncopyable {
  public:
-  /** Every batch with m_base_seq < seq <= m_visible_seq. Writes up to
-  m_base_seq are in DuckDB instead. Registration must be released before its
-  owner dies. */
+  /** Protects the batches in (m_flushed_seq, m_visible_seq].
+  Release the registration before destroying the memtable. */
   struct snapshot_t : private ut_noncopyable {
-    /** Owner of the registered interval, including an empty snapshot. */
-    memtable *m_owner{nullptr};
+    /** Memtable this snapshot is registered with, even for an empty interval. */
+    memtable *m_memtable{nullptr};
 
-    /** Writes up to this sequence are read from DuckDB instead of this
-    snapshot. */
-    batch_seq_t m_base_seq{0};
+    /** Highest sequence already in DuckDB when this snapshot was pinned. */
+    batch_seq_t m_flushed_seq{0};
 
     /** Highest sequence included in this snapshot, inclusive. */
     batch_seq_t m_visible_seq{0};
@@ -74,6 +72,9 @@ class memtable final : private ut_noncopyable {
     uint64_t m_live_bytes{0};
 
 #ifdef PT_TESTING
+    /** Allocated blocks in the sequence index. */
+    size_t m_allocated_blocks{0};
+
     /** Flushed writes covered by active query intervals. */
     uint64_t m_retired_write_count{0};
 
@@ -113,16 +114,8 @@ class memtable final : private ut_noncopyable {
   REQUIRES: flushed_seq <= visible_seq. */
   void retire(batch_seq_t flushed_seq);
 
-  /** Protect the visible sequence interval before starting the DuckDB
-  transaction. Release the snapshot even if align_snapshot() fails. */
+  /** Pin the currently visible, unflushed batches until release_snapshot(). */
   void pin_snapshot(snapshot_t &snapshot);
-
-  /** Align a registered snapshot with the F read by its DuckDB transaction,
-  keeping only the writes after F. If F passed the registered visible_seq,
-  snapshot holds no batches and its visible_seq becomes F.
-  @return DB_SUCCESS, or DB_CORRUPTION if F precedes registration or exceeds
-    the current visible boundary */
-  db_status_t align_snapshot(batch_seq_t flushed_seq, snapshot_t &snapshot);
 
   /** Release a snapshot and reset it. Does nothing if it was never taken. */
   void release_snapshot(snapshot_t &snapshot);
@@ -136,7 +129,7 @@ class memtable final : private ut_noncopyable {
   /** Inspect at most capacity sequence positions after seq, returning only
   batches of table_name. Advance seq past every inspected position, including
   other tables. The registered snapshot keeps returned pointers valid until
-  release, allowing table-name filtering after unlocking. No deque iterator
+  release, allowing table-name filtering after unlocking. No index iterator
   escapes the lock.
   @return number of batch pointers written, possibly zero before EOF */
   size_t scan_batches(const snapshot_t &snapshot, const std::string &table_name,
@@ -168,9 +161,6 @@ class memtable final : private ut_noncopyable {
 
     /** Last write stored in DuckDB. */
     batch_seq_t m_flushed_seq{0};
-
-    /** Last sequence whose deque slot has been removed from the prefix. */
-    batch_seq_t m_reclaimed_seq{0};
   };
 
   /** Assert sequence ordering and live-entry count consistency. */
@@ -187,7 +177,7 @@ class memtable final : private ut_noncopyable {
   void detach_retired(batch_seq_t first, batch_seq_t last, reclaimer &removed);
 
   /** Remove one registration of a nonempty interval. */
-  void unregister_snapshot(batch_seq_t base_seq, batch_seq_t visible_seq);
+  void unregister_snapshot(batch_seq_t flushed_seq, batch_seq_t visible_seq);
 
   /* ======================= Immutable settings ======================= */
 
@@ -199,11 +189,16 @@ class memtable final : private ut_noncopyable {
   /** Protects this group. Held briefly; no other lock is acquired under it. */
   ut_mutex_t m_mutex;
 
-  /** Slots for (reclaimed, reserved]. Index i has sequence reclaimed + 1 + i.
-  Freed flushed entries leave NULL slots; unflushed entries are never NULL. */
-  std::deque<batch_t *> m_entries;
+  /** Fixed sequence blocks can be freed as soon as their last batch retires. */
+  static constexpr size_t BLOCK_SIZE = 64;
+  struct block_t {
+    std::array<batch_t *, BLOCK_SIZE> m_slots{};
 
-  /** reclaimed <= flushed <= visible <= reserved. */
+    size_t m_used{0};
+  };
+  std::map<batch_seq_t, block_t> m_blocks;
+
+  /** flushed <= visible <= reserved. */
   seq_t m_seq;
 
   /** Active nonempty interval counts, keyed by (exclusive lower, inclusive
@@ -226,7 +221,7 @@ class memtable final : private ut_noncopyable {
   /** Number of flushed entries still present, excluding empty slots. */
   uint64_t m_retired_write_count{0};
 
-  /** Flushed column bytes still in m_entries; not counted for capacity. */
+  /** Flushed column bytes still indexed; not counted for capacity. */
   uint64_t m_retired_bytes{0};
 #endif
 };

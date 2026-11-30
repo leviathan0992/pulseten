@@ -21,7 +21,7 @@
 #include "db.h"
 #include "db_table.h"
 #include "memtable.h"
-#include "store.h"
+#include "storage.h"
 #include "wal.h"
 
 /** Test-only access to database resources and synchronization points. */
@@ -33,16 +33,10 @@ class db_test_access final {
   static memtable &memtable_handle(db &database);
 
   /** Return storage; the test must exclude concurrent flushes and expiry. */
-  static store &store_handle(db &database);
-
-  /** Return the table directory for lock tests while the database is open. */
-  static db_tables &tables_handle(db &database);
+  static storage &storage_handle(db &database);
 
   /** Retain each initialized table's immutable schema in name order. */
   static void collect_schemas(db &database, std::vector<schema_ref_t> &schemas);
-
-  /** Hold snapshot creation while a test arranges table-lock interleavings. */
-  static ut_shared_mutex_t &snapshot_mutex(db &database);
 
   /** Hold namespace X to reproduce a long namespace-changing exec. */
   static ut_rwlock &namespace_lock(db &database);

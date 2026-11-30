@@ -120,6 +120,11 @@ db_status_t os_dir_sync(const char *path);
 @return DB_SUCCESS or DB_IO_ERROR */
 db_status_t os_dir_sync_open(os_file_t dir);
 
+#if defined(__APPLE__) && defined(PT_TESTING)
+/** Override the full directory sync for the calling test thread. */
+extern thread_local int (*os_test_dir_fullsync)(int);
+#endif
+
 /** Resolve an existing directory to an absolute path, following symlinks.
 The returned path keeps later file operations independent of chdir().
 @param[out]  resolved  absolute path; empty on failure

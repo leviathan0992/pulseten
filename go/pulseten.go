@@ -195,17 +195,16 @@ func (o *Options) toC() (C.pulseten_options_t, error) {
 type DB struct {
 	/* ====================== Database lifetime ====================== */
 
-	// m_mutex protects this group. Calls hold it shared; Close holds it
-	// exclusively. Acquired before m_rows_mutex when both are needed.
-	m_mutex sync.RWMutex
+	// m_mutex guards the handle and result registration. A nil handle
+	// closes admission for both new calls and newly opened results.
+	m_mutex sync.Mutex
+	m_db    *C.pulseten_db_t
 
-	// m_db is the C handle; nil once closed.
-	m_db *C.pulseten_db_t
+	// Calls join under m_mutex before using the native handle.
+	m_active sync.WaitGroup
 
-	/* ======================== Open results ========================= */
-
-	// m_rows_mutex protects this group; acquired before a result's m_mutex.
-	m_rows_mutex sync.Mutex
+	// Concurrent Close callers wait for the same shutdown to finish.
+	m_close sync.Once
 
 	// m_rows are the open results, which Close closes first.
 	m_rows map[*Rows]struct{}
@@ -269,39 +268,36 @@ func Open(dir string, opts *Options) (*DB, error) {
 // writes remain in the write-ahead log; closing does not force unsynced writes
 // to disk. Closing twice does nothing.
 func (db *DB) Close() {
+	db.m_close.Do(func() {
+		db.m_mutex.Lock()
+		handle, rows := db.m_db, db.m_rows
+		db.m_db, db.m_rows = nil, nil
+		db.m_mutex.Unlock()
+
+		if handle == nil {
+			return
+		}
+
+		// An idle cursor may hold the table lock an active writer needs.
+		for r := range rows {
+			r.destroy()
+		}
+		db.m_active.Wait()
+		C.pulseten_close(handle)
+	})
+}
+
+// acquireHandle pins the native handle until the returned function is called.
+func (db *DB) acquireHandle() (*C.pulseten_db_t, func(), error) {
 	db.m_mutex.Lock()
 	defer db.m_mutex.Unlock()
 
 	if db.m_db == nil {
-		return
-	}
-
-	db.m_rows_mutex.Lock()
-	for r := range db.m_rows {
-		r.destroy()
-	}
-
-	db.m_rows = nil
-	db.m_rows_mutex.Unlock()
-
-	C.pulseten_close(db.m_db)
-	db.m_db = nil
-
-	return
-}
-
-// acquireHandle returns the C handle with db.m_mutex held shared; call the
-// returned function to release it.
-func (db *DB) acquireHandle() (*C.pulseten_db_t, func(), error) {
-	db.m_mutex.RLock()
-
-	if db.m_db == nil {
-		db.m_mutex.RUnlock()
-
 		return nil, nil, errClosed
 	}
 
-	return db.m_db, db.m_mutex.RUnlock, nil
+	db.m_active.Add(1)
+	return db.m_db, db.m_active.Done, nil
 }
 
 // Stats are the counters of a database.
@@ -493,7 +489,8 @@ func (db *DB) DropTable(name string) error {
 }
 
 // DropDatabase removes the closed database currently at dir. Close all DB
-// handles first. Unknown entries and links are rejected before removal.
+// handles first. Drop accepts the two names left by an interrupted WAL
+// publication and rejects other hard links, symbolic links and unknown files.
 // Missing and empty directories are successful cleanup. The main file is
 // removed and the directory synced before WAL cleanup. After
 // ErrOutcomeUnknown, retry only if no new database has been created at the

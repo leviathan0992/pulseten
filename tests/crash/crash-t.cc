@@ -12,8 +12,8 @@
  * Each case reuses one directory for all its rounds, so later rounds recover
  * from the damage of earlier ones.
  *
- * Covers: src/wal/wal.cc, src/wal/wal_recovery.cc, src/db/db.cc,
- *         src/store/store.cc
+ * Covers: src/wal/wal.cc, src/db/db.cc,
+ *         src/storage/storage.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -33,13 +33,13 @@
 #include "db.h"
 #include "db_directory.h"
 #include "ingest.h"
-#include "store.h"
+#include "storage.h"
 #include "test_crash.h"
 #include "test_db.h"
 #include "test_db_access.h"
 #include "test_fixture.h"
 #include "test_point.h"
-#include "test_store.h"
+#include "test_storage.h"
 #include "test_util.h"
 #include "test_wal.h"
 #include "ut.h"
@@ -461,19 +461,19 @@ static void test_db_background() {
   return;
 }
 
-/* ========================== Store flushes =========================== */
+/* ========================== Storage flushes =========================== */
 
-/** Rows of write seq in the store case.
+/** Rows of write seq in the storage case.
 @return number of rows generated for that write */
-static uint32_t store_row_count(batch_seq_t seq) {
+static uint32_t storage_row_count(batch_seq_t seq) {
   return (static_cast<uint32_t>(seq % 5) + 1);
 }
 
 /** Child process: flush writes after F, one per flush, until killed. Every
 10th write adds a column. Acknowledges each committed F. */
-static void store_child_main(const char *dir, int fd) {
-  store *st = nullptr;
-  if (!store::open(dir, 24, &st).ok()) {
+static void storage_child_main(const char *dir, int fd) {
+  storage *st = nullptr;
+  if (!storage::open(dir, 24, &st).ok()) {
     _exit(2);
   }
 
@@ -494,16 +494,16 @@ static void store_child_main(const char *dir, int fd) {
 
     std::vector<ingest_point_t> points;
 
-    for (uint32_t r = 0; r < store_row_count(seq); ++r) {
+    for (uint32_t r = 0; r < storage_row_count(seq); ++r) {
       points.push_back(
           point(TEST_BASE_TIME_US + static_cast<int64_t>(seq) * 1000 + r,
                 nullptr, 0, f, n_fields));
     }
 
-    store_write_t w = prepare_catalog_write(
+    storage_write_t w = prepare_catalog_write(
         cat, "k", &points[0], static_cast<uint32_t>(points.size()));
 
-    if (!st->append(seq - 1, &w, 1).ok()) {
+    if (!test_storage_append(*st, seq - 1, &w, 1).ok()) {
       _exit(3);
     }
 
@@ -513,40 +513,40 @@ static void store_child_main(const char *dir, int fd) {
   return;
 }
 
-/** Kill a process while it flushes to the store: F covers every committed
+/** Kill a process while it flushes to storage: F covers every committed
 flush, and the stored rows are exactly those of writes 1 .. F. */
-static void test_store_flushes() {
+static void test_storage_flushes() {
   test_dir_t dir;
   batch_seq_t acked = 0;
 
   for (int round = 0; round < 8; ++round) {
     test_kill_child<batch_seq_t>(
-        5 + round * 3, [&](int fd) { store_child_main(dir.m_path, fd); },
+        5 + round * 3, [&](int fd) { storage_child_main(dir.m_path, fd); },
         [&](batch_seq_t seq) { acked = seq; });
 
-    store *st = nullptr;
-    const db_status_t status = store::open(dir.m_path, 24, &st);
+    storage *st = nullptr;
+    const db_status_t status = storage::open(dir.m_path, 24, &st);
     if (!status.ok()) {
       fprintf(stderr, "reopen failed: %s\n", status.message().c_str());
     }
 
     REQUIRE(st != nullptr);
 
-    const store_catalog_t &state = st->catalog();
+    const storage_catalog_t &state = st->catalog();
     CHECK(state.m_flushed_seq >= acked);
 
     uint64_t expected = 0;
 
     for (batch_seq_t s = 1; s <= state.m_flushed_seq; ++s) {
-      expected += store_row_count(s);
+      expected += storage_row_count(s);
     }
 
     uint64_t actual = 0;
 
-    for (const auto &[name, table] : state.m_tables) {
+    for (const auto &[name, table] : state.m_time_series_tables) {
       for (const auto &[hour, partition] : table.m_partitions) {
         int64_t rows = -1;
-        CHECK(test_store_query_int(
+        CHECK(test_storage_query_int(
                   *st, "SELECT count(*) FROM " + partition.m_table_name, rows)
                   .ok());
         actual += static_cast<uint64_t>(rows);
@@ -555,10 +555,10 @@ static void test_store_flushes() {
 
     CHECK_EQ(actual, expected);
 
-    store::destroy(st);
+    storage::destroy(st);
   }
 
-  printf("store flushes: %llu flushes committed across 8 kills\n",
+  printf("storage flushes: %llu flushes committed across 8 kills\n",
          static_cast<unsigned long long>(acked));
 
   return;
@@ -602,12 +602,12 @@ static void test_table_options_recovery() {
       [&](int ack) { acknowledgements += ack; });
   REQUIRE(acknowledgements == 1);
 
-  store *st = nullptr;
-  REQUIRE(store::open(dir.m_path, 24, &st).ok());
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
   CHECK_EQ(st->catalog().m_flushed_seq, batch_seq_t{0});
-  CHECK(!st->catalog().m_tables.at("m").initialized());
-  CHECK(st->catalog().m_tables.at("m").m_retention_hours == 1);
-  store::destroy(st);
+  CHECK(!st->catalog().m_time_series_tables.at("m").initialized());
+  CHECK(st->catalog().m_time_series_tables.at("m").m_retention_hours == 1);
+  storage::destroy(st);
 
   db *database = nullptr;
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
@@ -671,11 +671,11 @@ static void test_create_table_recovery() {
     REQUIRE(db_open(dir.m_path, &options, &database).ok());
     db_test_access::stop_flusher(*database);
 
-    const store_catalog_t &catalog =
-        db_test_access::store_handle(*database).catalog();
+    const storage_catalog_t &catalog =
+        db_test_access::storage_handle(*database).catalog();
     CHECK_EQ(catalog.m_flushed_seq, batch_seq_t{0});
-    CHECK(!catalog.m_tables.at("m").initialized());
-    CHECK(catalog.m_tables.at("m").m_retention_hours == 1);
+    CHECK(!catalog.m_time_series_tables.at("m").initialized());
+    CHECK(catalog.m_time_series_tables.at("m").m_retention_hours == 1);
 
     std::vector<db_table_info_t> tables;
     database->collect_tables(tables);
@@ -700,7 +700,7 @@ static void test_create_table_recovery() {
 
     db::flush_info_t info;
     CHECK(database->flush(info).ok());
-    CHECK(catalog.m_tables.at("m").initialized());
+    CHECK(catalog.m_time_series_tables.at("m").initialized());
 
     test_query_t result;
     CHECK(query_all(*database, "SELECT count(*) FROM m", result).ok());
@@ -788,8 +788,8 @@ static void test_drop_table_recovery() {
     REQUIRE(db_open(dir.m_path, &options, &database).ok());
     db_test_access::stop_flusher(*database);
 
-    const store_catalog_t &catalog =
-        db_test_access::store_handle(*database).catalog();
+    const storage_catalog_t &catalog =
+        db_test_access::storage_handle(*database).catalog();
     CHECK_EQ(catalog.m_flushed_seq,
              stage == 5 ? batch_seq_t{0} : batch_seq_t{1});
 
@@ -800,17 +800,17 @@ static void test_drop_table_recovery() {
       CHECK(query_all(*database, "SELECT v FROM m", result).ok());
       REQUIRE(result.m_rows.size() == 1);
       CHECK_EQ(result.m_rows[0][0].m_integer, int64_t{1});
-      CHECK_EQ(catalog.m_tables.at("m").m_table_id, uint64_t{1});
+      CHECK_EQ(catalog.m_time_series_tables.at("m").m_table_id, uint64_t{1});
     } else if (stage == 1 || stage == 5) {
       CHECK(database->open_cursor("SELECT * FROM m", false, &cursor).code() ==
             DB_ERROR);
-      CHECK(cursor == nullptr && catalog.m_tables.count("m") == 0);
+      CHECK(cursor == nullptr && catalog.m_time_series_tables.count("m") == 0);
     } else if (stage == 2) {
       CHECK(database->open_cursor("SELECT * FROM m", false, &cursor).code() ==
             DB_TABLE_NOT_INITIALIZED);
       CHECK(cursor == nullptr);
-      CHECK_EQ(catalog.m_tables.at("m").m_table_id, uint64_t{2});
-      CHECK(!catalog.m_tables.at("m").initialized());
+      CHECK_EQ(catalog.m_time_series_tables.at("m").m_table_id, uint64_t{2});
+      CHECK(!catalog.m_time_series_tables.at("m").initialized());
     } else {
       CHECK(query_all(*database, "SELECT v FROM m", result).ok());
       REQUIRE(result.m_rows.size() == 1);
@@ -818,8 +818,8 @@ static void test_drop_table_recovery() {
 
       db::flush_info_t flushed;
       CHECK(database->flush(flushed).ok());
-      CHECK_EQ(catalog.m_tables.at("m").m_table_id, uint64_t{2});
-      CHECK_EQ(catalog.m_tables.at("m").m_partition_duration_hours,
+      CHECK_EQ(catalog.m_time_series_tables.at("m").m_table_id, uint64_t{2});
+      CHECK_EQ(catalog.m_time_series_tables.at("m").m_partition_duration_hours,
                stage == 3 ? uint32_t{1} : uint32_t{24});
     }
 
@@ -936,7 +936,7 @@ static void test_initialization_recovery() {
           db database;
 
           ut_debug_global().set(
-              stage == 1 ? "db.after_open_store" : "db.after_prepare_open",
+              stage == 1 ? "db.after_open_storage" : "db.after_prepare_open",
               [&] {
                 if (stage == 2) {
                   os_file_t file = OS_FILE_CLOSED;
@@ -974,12 +974,12 @@ static void test_initialization_recovery() {
       CHECK(database == nullptr);
     } else {
       REQUIRE(db_open(path.c_str(), deferred_flush_options(), &database).ok());
-      CHECK(db_test_access::store_handle(*database).catalog().m_wal_id != 0);
+      CHECK(db_test_access::storage_handle(*database).catalog().m_wal_id != 0);
 
       db_close(database);
     }
 
-    /* Drop also accepts a directory whose store is damaged. */
+    /* Drop also accepts a directory whose storage file is damaged. */
     CHECK(db_drop_database(path.c_str()).ok());
     database = nullptr;
     REQUIRE(db_open(path.c_str(), deferred_flush_options(), &database).ok());
@@ -1067,7 +1067,7 @@ int main(int argc, char **argv) {
       {"db_recovery_skips_stored_payload",
        test_db_recovery_skips_stored_payload},
       {"db_background", test_db_background},
-      {"store_flushes", test_store_flushes},
+      {"storage_flushes", test_storage_flushes},
       {"table_options_recovery", test_table_options_recovery},
       {"create_table_recovery", test_create_table_recovery},
       {"drop_table_recovery", test_drop_table_recovery},

@@ -10,7 +10,7 @@
  * write: cut records, garbage tails and partly written groups. Killing a
  * writer process with SIGKILL is tested in crash/crash-t.
  *
- * Covers: src/wal/wal_recovery.cc
+ * Covers: src/wal/wal.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -31,7 +31,6 @@
 #include "test_util.h"
 #include "test_wal.h"
 #include "ut.h"
-#include "wal_recovery.h"
 
 /** Build the deterministic payload of a test record.
 @param[in]  i  zero-based row or record index
@@ -534,9 +533,8 @@ static void test_read_failure() {
   CHECK(file != OS_FILE_CLOSED);
 
   wal_recovery_t recovery;
-  CHECK(wal_file_reader(file)
-            .replay(1, true, nullptr, nullptr, recovery)
-            .code() == DB_IO_ERROR);
+  CHECK(wal::replay(file, 1, true, nullptr, nullptr, recovery).code() ==
+        DB_IO_ERROR);
   CHECK(os_file_close(file).ok());
   CHECK(read_file(dir) == before);
 

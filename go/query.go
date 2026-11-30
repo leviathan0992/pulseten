@@ -13,6 +13,7 @@ import "C"
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -275,9 +276,10 @@ type Rows struct {
 
 	/* ====================== Result lifetime ======================== */
 
-	// m_mutex serializes Interrupt and destroy. Readers may use m_result
-	// without this lock because the caller excludes concurrent Close.
-	m_mutex sync.Mutex
+	// destroy waits for Next before taking m_mutex so Interrupt can still
+	// reach a running fetch.
+	m_fetch_mutex sync.Mutex
+	m_mutex       sync.Mutex
 
 	// m_result is the C result; nil once destroyed.
 	m_result *C.pulseten_result_t
@@ -304,7 +306,7 @@ type Rows struct {
 
 // Query starts a SELECT over one consistent snapshot of every write so far.
 // The statement is checked and planned here; errors found while it runs are
-// returned by Rows.Err.
+// returned by Rows.Err. Infinite DATE and TIMESTAMP values cause ErrInvalidArgument.
 //
 // The arguments are the values of the parameters $1, $2, ... or ? in order; a
 // repeated $1 takes one value. They are not part of the SQL text and need no
@@ -399,12 +401,13 @@ func (db *DB) QueryContext(ctx context.Context, sql string, args ...any) (*Rows,
 		}
 	}
 
-	db.m_rows_mutex.Lock()
-	db.m_rows[r] = struct{}{}
+	db.m_mutex.Lock()
+	if db.m_db == nil {
+		db.m_mutex.Unlock()
+		r.destroy()
+		return nil, errClosed
+	}
 
-	db.m_rows_mutex.Unlock()
-
-	// Interrupt the query once ctx is done, until the rows are closed.
 	if ctx.Done() != nil {
 		r.m_stop = make(chan struct{})
 
@@ -417,12 +420,14 @@ func (db *DB) QueryContext(ctx context.Context, sql string, args ...any) (*Rows,
 		}()
 	}
 
+	db.m_rows[r] = struct{}{}
+	db.m_mutex.Unlock()
 	return r, nil
 }
 
 // Columns returns the result columns.
 func (r *Rows) Columns() []ResultColumn {
-	return r.m_columns
+	return slices.Clone(r.m_columns)
 }
 
 // Next moves to the next row, fetching the next chunk when needed. It
@@ -431,6 +436,9 @@ func (r *Rows) Columns() []ResultColumn {
 // error is retained across later calls and interruption. Once normal
 // end is reported, later cancellation or interruption leaves Err nil.
 func (r *Rows) Next() bool {
+	r.m_fetch_mutex.Lock()
+	defer r.m_fetch_mutex.Unlock()
+
 	if r.m_error != nil || r.m_done {
 		return false
 	}
@@ -454,20 +462,10 @@ func (r *Rows) Next() bool {
 		return true
 	}
 
-	// Fetch under the database's shared lock, so that DB.Close waits.
-	_, release, err := r.m_db.acquireHandle()
-	if err != nil {
-		r.m_error = err
-
-		return false
-	}
-
 	var n C.uint32_t
 	var msg *C.char
 
-	err = toError(C.pt_go_result_fetch(r.m_result, &n, &msg), msg)
-	release()
-
+	err := toError(C.pt_go_result_fetch(r.m_result, &n, &msg), msg)
 	if err != nil {
 		if ctxErr := r.m_context.Err(); ctxErr != nil && errors.Is(err, ErrInterrupted) {
 			err = ctxErr
@@ -533,6 +531,8 @@ func (r *Rows) Interrupt() {
 
 // destroy frees the C result; it may be called more than once.
 func (r *Rows) destroy() {
+	r.m_fetch_mutex.Lock()
+	defer r.m_fetch_mutex.Unlock()
 	r.m_mutex.Lock()
 	defer r.m_mutex.Unlock()
 
@@ -551,52 +551,61 @@ func (r *Rows) destroy() {
 
 // Close stops the query and frees the result. Closing twice does nothing.
 func (r *Rows) Close() {
-	r.m_db.m_rows_mutex.Lock()
-	delete(r.m_db.m_rows, r)
-	r.m_db.m_rows_mutex.Unlock()
-
 	r.destroy()
+	r.m_db.m_mutex.Lock()
+	delete(r.m_db.m_rows, r)
+	r.m_db.m_mutex.Unlock()
 
 	return
 }
 
+// columnIndex preserves the native out-of-range result for every Go int.
+func (r *Rows) columnIndex(col int) C.uint32_t {
+	if col < 0 || col >= len(r.m_columns) {
+		return C.uint32_t(len(r.m_columns))
+	}
+	return C.uint32_t(col)
+}
+
 // IsNull tells whether a value of the current row is NULL.
 func (r *Rows) IsNull(col int) bool {
-	return C.pulseten_result_is_null(r.m_result, C.uint32_t(col), r.m_row_index) != 0
+	return C.pulseten_result_is_null(r.m_result, r.columnIndex(col), r.m_row_index) != 0
 }
 
 // Bool reads a BOOLEAN value of the current row; false if NULL.
 func (r *Rows) Bool(col int) bool {
-	return C.pulseten_result_bool(r.m_result, C.uint32_t(col), r.m_row_index) != 0
+	return C.pulseten_result_bool(r.m_result, r.columnIndex(col), r.m_row_index) != 0
 }
 
 // Int64 reads a BIGINT value, or a TIMESTAMP in microseconds, of the
 // current row; 0 if NULL.
 func (r *Rows) Int64(col int) int64 {
-	return int64(C.pulseten_result_int64(r.m_result, C.uint32_t(col), r.m_row_index))
+	return int64(C.pulseten_result_int64(r.m_result, r.columnIndex(col), r.m_row_index))
 }
 
 // Float64 reads a DOUBLE value of the current row; 0 if NULL.
 func (r *Rows) Float64(col int) float64 {
-	return float64(C.pulseten_result_double(r.m_result, C.uint32_t(col), r.m_row_index))
+	return float64(C.pulseten_result_double(r.m_result, r.columnIndex(col), r.m_row_index))
 }
 
 // String reads a VARCHAR value of the current row; "" if NULL.
 func (r *Rows) String(col int) string {
 	var n C.size_t
-	s := C.pulseten_result_varchar(r.m_result, C.uint32_t(col), r.m_row_index, &n)
+	s := C.pulseten_result_varchar(r.m_result, r.columnIndex(col), r.m_row_index, &n)
 
 	if s == nil {
 		return ""
 	}
 
-	return C.GoStringN(s, C.int(n))
+	// Copy the full length; C.GoStringN takes a C int and would overflow past
+	// 2 GiB.
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(s)), int(n)))
 }
 
-// Time reads a TIMESTAMP value of the current row, in UTC; the zero Time if
-// NULL.
+// Time reads a TIMESTAMP value of the current row in UTC. It returns the zero
+// time for NULL, other column types, and out-of-range column indexes.
 func (r *Rows) Time(col int) time.Time {
-	if r.IsNull(col) {
+	if col < 0 || col >= len(r.m_columns) || r.m_columns[col].Type != TypeTimestamp || r.IsNull(col) {
 		return time.Time{}
 	}
 

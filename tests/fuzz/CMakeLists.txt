@@ -22,7 +22,7 @@ set(PULSETEN_FUZZ_SOURCE_ROOT "${PULSETEN_DEFAULT_ROOT}" CACHE PATH
 set(root "${PULSETEN_FUZZ_SOURCE_ROOT}")
 find_package(Threads REQUIRED)
 add_library(wal-fuzz-engine STATIC
-  "${root}/src/wal/wal.cc" "${root}/src/wal/wal_recovery.cc"
+  "${root}/src/wal/wal.cc"
   "${root}/src/os/os_file.cc"
   "${root}/src/ut/ut.cc" "${root}/src/ut/ut_debug.cc")
 target_include_directories(wal-fuzz-engine PUBLIC

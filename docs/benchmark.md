@@ -10,29 +10,29 @@ in bulk, then answers 20 queries of each of the 16 TSBS query types.
 
 ## Summary
 
-- **Ingestion at the page cache.** At 100 hosts PulseTen writes about 8 times as
-  many rows per second as Prometheus TSDB and 3.5 times as many as SQLite
-  through its C API. At 1,000 hosts it writes 1.9 times as many as Prometheus
-  TSDB through its C API and 1.4 times through its Go bindings, and 10 and 7
-  times as many as SQLite.
-- **Ingestion with every batch durable.** At 1,000 hosts PulseTen writes 30%
-  fewer rows per second than at the page cache through its C API, and 22% fewer
-  through its Go bindings: 8 and 6 times as many as SQLite. Prometheus TSDB
+- **Ingestion at the page cache.** At 100 hosts PulseTen writes 4.5 to 5 times
+  as many rows per second as Prometheus TSDB and 2.8 to 2.9 times as many as
+  SQLite, through its C API and its Go bindings alike. At 1,000 hosts it writes
+  1.8 times as many as Prometheus TSDB through its C API and 1.3 times through
+  its Go bindings, and 10 and 7 times as many as SQLite.
+- **Ingestion with every batch durable.** At 1,000 hosts PulseTen writes 21%
+  fewer rows per second than at the page cache through its C API, and 27% fewer
+  through its Go bindings: 9 and 6 times as many as SQLite. Prometheus TSDB
   cannot sync each commit.
-- **Disk usage.** Prometheus TSDB stores the data most compactly. PulseTen uses
-  54% to 89% more at 100 hosts and 11% to 36% more at 1,000 hosts: a quarter to
-  a third of SQLite's space at 100 hosts, and a sixth to a fifth at 1,000. Its
-  size varies between runs.
+- **Disk usage.** PulseTen and Prometheus TSDB need about the same space: from
+  11% less to 3% more at 100 hosts, and 7% to 11% more at 1,000 hosts. Both use
+  about a sixth of SQLite's space. With every batch durable, PulseTen's size
+  varies between runs, from 57 to 80 MiB at 100 hosts.
 - **Queries across many hosts.** At 1,000 hosts, on queries over 32 hosts or
-  more except `lastpoint`, PulseTen answers 4 to 32 times faster than Prometheus
-  TSDB. It is 16 to 270 times faster than SQLite through its C API and 7 to 260
-  times through its Go bindings.
+  more except `lastpoint`, PulseTen answers 4.5 to 34 times faster than
+  Prometheus TSDB. It is 26 to 260 times faster than SQLite through its C API
+  and 9 to 260 times through its Go bindings.
 - **Single-host queries.** On the `single-groupby` queries of one host,
-  Prometheus TSDB answers in 0.04 to 1.4 ms and SQLite in 0.1 to 1.7 ms, while
-  PulseTen takes 2.3 to 8 ms. On `high-cpu-1` at 1,000 hosts PulseTen takes 46
-  to 47 ms, against 2.5 ms for SQLite.
-- **The latest row of every host.** PulseTen and SQLite are close: 3.0 and 3.2 s
-  at 1,000 hosts, and 0.26 to 0.27 s at 100.
+  Prometheus TSDB answers in 0.04 to 1.4 ms and SQLite in 0.1 to 1.9 ms, while
+  PulseTen takes 1.8 to 7.8 ms. On `high-cpu-1` at 1,000 hosts PulseTen takes
+  14 ms, against 1.8 ms for SQLite.
+- **The latest row of every host.** At 1,000 hosts PulseTen takes 2.8 s and
+  SQLite 5.3 s; at 100 hosts both take 0.25 to 0.27 s.
 
 ## Setup
 
@@ -156,8 +156,10 @@ SQLite match, and so do all 240 from Prometheus.
 An Apple M1 with 8 cores and 16 GB of memory, running macOS 15.7.7, Apple clang
 16.0.0 and Go 1.27.1. Each engine runs in-process, one at a time, on a desktop
 with its usual applications open. Each run starts once the one-minute load
-average is below 6, or after waiting 5 minutes. SQLite's first run at 100 hosts
-was repeated, since other activity on the machine had disturbed its queries.
+average is below 6, or after waiting 5 minutes. Prometheus TSDB and SQLite
+ran in one session. PulseTen ran in a second session the same night, together
+with SQLite's 1,000-host queries, since in the first session SQLite had read
+part of its 3.4 GB database from disk.
 
 ## Results
 
@@ -170,19 +172,19 @@ runs once.
 
 | Engine | Rows per second | Ingest (s) | Stored (s) | Disk (MiB) |
 | --- | --- | --- | --- | --- |
-| PulseTen (C) | 751,257 / 855,040 | 3.5 / 3.0 | 4.4 / 4.3 | 106.1 / 106.4 |
-| PulseTen (Go) | 621,993 / 648,518 | 4.2 / 4.0 | 4.8 / 5.0 | 86.9 / 88.9 |
-| Prometheus TSDB | 92,406 / 110,598 | 28.1 / 23.4 | 28.1 / 23.4 | 56.3 / 56.3 |
-| SQLite | 236,466 / 218,737 | 11.0 / 11.8 | 11.0 / 11.9 | 336.5 / 337.0 |
+| PulseTen (C) | 665,909 / 669,720 | 3.9 / 3.9 | 4.3 / 4.5 | 50.5 / 50.3 |
+| PulseTen (Go) | 649,893 / 642,655 | 4.0 / 4.0 | 4.7 / 4.8 | 57.5 / 57.8 |
+| Prometheus TSDB | 134,837 / 142,194 | 19.2 / 18.2 | 19.2 / 18.2 | 56.3 / 56.3 |
+| SQLite | 230,374 / 233,452 | 11.2 / 11.1 | 11.3 / 11.1 | 336.5 / 336.5 |
 
 1,000 hosts:
 
 | Engine | Rows per second | Ingest (s) | Stored (s) | Disk (MiB) |
 | --- | --- | --- | --- | --- |
-| PulseTen (C) | 856,624 | 30.3 | 32.9 | 692.4 |
-| PulseTen (Go) | 605,522 | 42.8 | 43.7 | 564.1 |
-| Prometheus TSDB | 441,344 | 58.7 | 58.8 | 507.8 |
-| SQLite | 85,268 | 304.0 | 304.0 | 3,424.9 |
+| PulseTen (C) | 873,524 | 29.7 | 31.1 | 544.8 |
+| PulseTen (Go) | 645,081 | 40.2 | 41.5 | 563.8 |
+| Prometheus TSDB | 479,742 | 54.0 | 54.1 | 507.4 |
+| SQLite | 88,641 | 292.4 | 292.4 | 3,424.5 |
 
 ### Ingestion with every batch durable
 
@@ -190,61 +192,58 @@ runs once.
 
 | Engine | Rows per second | Ingest (s) | Stored (s) | Disk (MiB) |
 | --- | --- | --- | --- | --- |
-| PulseTen (C) | 661,843 / 651,782 | 3.9 / 4.0 | 4.7 / 4.9 | 87.4 / 87.4 |
-| PulseTen (Go) | 568,335 / 558,287 | 4.6 / 4.6 | 5.8 / 5.1 | 106.1 / 80.4 |
-| SQLite | 190,131 / 190,930 | 13.6 / 13.6 | 13.7 / 13.6 | 336.8 / 336.8 |
+| PulseTen (C) | 701,709 / 630,417 | 3.7 / 4.1 | 5.1 / 4.9 | 80.3 / 58.5 |
+| PulseTen (Go) | 489,564 / 508,139 | 5.3 / 5.1 | 6.0 / 5.7 | 57.0 / 58.0 |
+| SQLite | 189,801 / 191,439 | 13.7 / 13.5 | 13.7 / 13.6 | 336.8 / 336.8 |
 
 1,000 hosts:
 
 | Engine | Rows per second | Ingest (s) | Stored (s) | Disk (MiB) |
 | --- | --- | --- | --- | --- |
-| PulseTen (C) | 603,036 | 43.0 | 44.3 | 564.1 |
-| PulseTen (Go) | 472,796 | 54.8 | 56.3 | 627.9 |
-| SQLite | 73,066 | 354.8 | 354.8 | 3,424.6 |
+| PulseTen (C) | 692,138 | 37.5 | 38.7 | 576.3 |
+| PulseTen (Go) | 470,331 | 55.1 | 55.8 | 567.5 |
+| SQLite | 75,009 | 345.6 | 345.6 | 3,424.7 |
 
 ### Query latency
-
-Mean latency over 20 queries, in milliseconds. A dash marks a query type with
-no PromQL form.
 
 100 hosts:
 
 | Query type | PulseTen (C) | PulseTen (Go) | Prometheus TSDB | SQLite |
 | --- | --- | --- | --- | --- |
-| `single-groupby-1-1-1` | 2.9 / 2.5 | 2.7 / 2.3 | 0.04 / 0.04 | 0.10 / 0.10 |
-| `single-groupby-1-1-12` | 4.3 / 3.9 | 4.2 / 3.2 | 0.27 / 0.33 | 1.1 / 1.1 |
-| `single-groupby-1-8-1` | 3.8 / 3.3 | 3.7 / 3.0 | 0.20 / 0.20 | 0.67 / 0.67 |
-| `single-groupby-5-1-1` | 3.3 / 2.7 | 3.5 / 2.9 | 0.18 / 0.20 | 0.15 / 0.15 |
-| `single-groupby-5-1-12` | 5.7 / 4.7 | 5.6 / 4.5 | 1.4 / 1.4 | 1.7 / 1.7 |
-| `single-groupby-5-8-1` | 4.3 / 3.5 | 4.3 / 3.5 | 0.98 / 1.1 | 1.0 / 0.99 |
-| `cpu-max-all-1` | 5.8 / 5.6 | 5.7 / 5.2 | 1.3 / 1.3 | 1.3 / 1.4 |
-| `cpu-max-all-8` | 6.5 / 6.5 | 6.7 / 5.7 | 9.2 / 9.5 | 10.8 / 11.1 |
-| `cpu-max-all-32-24` | 11.0 / 10.9 | 10.8 / 10.8 | 114 / 118 | 140 / 147 |
-| `double-groupby-1` | 7.3 / 7.0 | 8.0 / 6.8 | 16.4 / 17.3 | 451 / 512 |
-| `double-groupby-5` | 8.7 / 8.8 | 9.0 / 8.8 | 82.1 / 84.6 | 488 / 490 |
-| `double-groupby-all` | 10.6 / 10.5 | 11.0 / 10.9 | 164 / 168 | 531 / 535 |
-| `high-cpu-1` | 7.4 / 7.0 | 7.7 / 7.7 | — | 1.1 / 1.2 |
-| `high-cpu-all` | 26.3 / 26.0 | 57.4 / 58.8 | — | 333 / 336 |
-| `groupby-orderby-limit` | 9.0 / 9.1 | 9.1 / 9.4 | — | 965 / 971 |
-| `lastpoint` | 260 / 262 | 265 / 270 | — | 258 / 262 |
+| `single-groupby-1-1-1` | 2.1 / 1.8 | 1.8 / 2.0 | 0.04 / 0.04 | 0.10 / 0.10 |
+| `single-groupby-1-1-12` | 2.6 / 2.6 | 2.6 / 3.3 | 0.27 / 0.31 | 1.1 / 1.1 |
+| `single-groupby-1-8-1` | 2.6 / 2.3 | 2.2 / 2.6 | 0.20 / 0.20 | 0.69 / 0.65 |
+| `single-groupby-5-1-1` | 2.5 / 2.1 | 2.1 / 2.7 | 0.18 / 0.19 | 0.15 / 0.15 |
+| `single-groupby-5-1-12` | 3.6 / 3.6 | 3.4 / 4.5 | 1.4 / 1.4 | 1.8 / 1.7 |
+| `single-groupby-5-8-1` | 3.1 / 2.7 | 2.5 / 3.4 | 0.98 / 1.0 | 0.99 / 0.98 |
+| `cpu-max-all-1` | 5.0 / 5.0 | 4.6 / 4.8 | 1.3 / 1.3 | 1.5 / 1.4 |
+| `cpu-max-all-8` | 5.2 / 6.2 | 5.0 / 5.7 | 9.2 / 9.1 | 11.1 / 10.9 |
+| `cpu-max-all-32-24` | 9.9 / 10.3 | 8.9 / 9.3 | 115 / 114 | 145 / 142 |
+| `double-groupby-1` | 5.7 / 5.9 | 5.7 / 6.4 | 16.4 / 16.5 | 539 / 458 |
+| `double-groupby-5` | 7.7 / 7.6 | 7.5 / 8.7 | 82.1 / 82.0 | 522 / 490 |
+| `double-groupby-all` | 9.0 / 9.9 | 9.4 / 10.1 | 165 / 164 | 568 / 535 |
+| `high-cpu-1` | 4.1 / 4.1 | 4.6 / 4.3 | — | 1.2 / 1.1 |
+| `high-cpu-all` | 12.4 / 11.9 | 42.8 / 42.6 | — | 341 / 364 |
+| `groupby-orderby-limit` | 9.0 / 9.1 | 8.3 / 8.4 | — | 1,053 / 971 |
+| `lastpoint` | 258 / 249 | 252 / 260 | — | 268 / 263 |
 
 1,000 hosts:
 
 | Query type | PulseTen (C) | PulseTen (Go) | Prometheus TSDB | SQLite |
 | --- | --- | --- | --- | --- |
-| `single-groupby-1-1-1` | 2.8 | 2.9 | 0.04 | 0.11 |
-| `single-groupby-1-1-12` | 5.8 | 5.5 | 0.28 | 1.2 |
-| `single-groupby-1-8-1` | 3.4 | 3.1 | 0.20 | 0.73 |
-| `single-groupby-5-1-1` | 3.4 | 3.0 | 0.19 | 0.15 |
-| `single-groupby-5-1-12` | 7.9 | 8.0 | 1.4 | 1.7 |
-| `single-groupby-5-8-1` | 4.2 | 3.8 | 0.99 | 0.98 |
-| `cpu-max-all-1` | 9.5 | 11.1 | 1.3 | 8.5 |
-| `cpu-max-all-8` | 10.4 | 10.5 | 9.3 | 60.1 |
-| `cpu-max-all-32-24` | 26.9 | 28.2 | 117 | 807 |
-| `double-groupby-1` | 27.7 | 28.5 | 164 | 7,404 |
-| `double-groupby-5` | 36.8 | 39.6 | 822 | 5,839 |
-| `double-groupby-all` | 50.8 | 56.7 | 1,642 | 6,952 |
-| `high-cpu-1` | 46.0 | 47.1 | — | 2.5 |
-| `high-cpu-all` | 255 | 609 | — | 4,130 |
-| `groupby-orderby-limit` | 50.8 | 50.2 | — | 13,037 |
-| `lastpoint` | 3,037 | 3,027 | — | 3,240 |
+| `single-groupby-1-1-1` | 2.5 | 2.3 | 0.04 | 0.15 |
+| `single-groupby-1-1-12` | 5.3 | 4.9 | 0.28 | 1.9 |
+| `single-groupby-1-8-1` | 3.1 | 2.8 | 0.20 | 1.3 |
+| `single-groupby-5-1-1` | 3.1 | 2.7 | 0.19 | 0.16 |
+| `single-groupby-5-1-12` | 7.7 | 7.8 | 1.4 | 1.8 |
+| `single-groupby-5-8-1` | 3.9 | 4.0 | 1.0 | 1.1 |
+| `cpu-max-all-1` | 9.7 | 10.3 | 1.3 | 44.1 |
+| `cpu-max-all-8` | 9.7 | 9.8 | 9.4 | 56.6 |
+| `cpu-max-all-32-24` | 26.1 | 25.7 | 118 | 677 |
+| `double-groupby-1` | 26.5 | 27.1 | 174 | 6,966 |
+| `double-groupby-5` | 35.8 | 38.2 | 837 | 5,750 |
+| `double-groupby-all` | 48.7 | 53.6 | 1,680 | 6,468 |
+| `high-cpu-1` | 13.9 | 14.2 | — | 1.8 |
+| `high-cpu-all` | 102 | 447 | — | 4,110 |
+| `groupby-orderby-limit` | 50.0 | 49.5 | — | 12,288 |
+| `lastpoint` | 2,831 | 2,848 | — | 5,300 |

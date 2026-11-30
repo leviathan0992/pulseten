@@ -19,7 +19,6 @@
 #include "test_util.h"
 #include "ut.h"
 #include "wal.h"
-#include "wal_recovery.h"
 
 /** Append one caller-ordered record.
 The caller serializes appends and supplies its previous sequence in seq.

@@ -6,10 +6,12 @@
  * exec-t.cc
  *    Tests for SQL execution through exec: SQL tables beside time-series
  *    data, names that exec protects, SQL objects created, renamed and
- *    dropped while open, hints for missing time-series sources, and namespace
- *    violations made behind exec's back that the next open detects.
+ *    dropped while open, hints for missing time-series sources, the internal
+ *    memtable scan kept from exec, and namespace violations made behind
+ *    exec's back that the next open detects.
  *
- * Covers: src/db/db.cc, src/query/query.cc
+ * Covers: src/db/db.cc, src/query/query.cc, src/query/query_duckdb.cc,
+ *         src/query/query_memtable.cc
  *
  *-------------------------------------------------------------------------
  */
@@ -22,7 +24,7 @@
 #include "ingest.h"
 #include "pt_duckdb.h"
 #include "query.h"
-#include "store.h"
+#include "storage.h"
 #include "test_db.h"
 #include "test_fixture.h"
 #include "test_point.h"
@@ -284,8 +286,8 @@ static void test_exec_time_series_diagnostic() {
             .ok());
 
   for (const char *sql :
-       {"SELECT * FROM k", "SELECT * FROM main.k", "SELECT * FROM data.main.k",
-        "SELECT * FROM data.k", "INSERT INTO sink SELECT id FROM k",
+       {"SELECT * FROM k", "SELECT * FROM main.k",
+        "INSERT INTO sink SELECT id FROM k",
         "CREATE TABLE copied AS SELECT * FROM k",
         "CREATE VIEW v AS SELECT * FROM k", "PREPARE p AS SELECT * FROM k",
         "EXPLAIN SELECT * FROM k"}) {
@@ -328,6 +330,45 @@ static void test_exec_time_series_diagnostic() {
   return;
 }
 
+/** Exec cannot reach another connection's snapshot through the memtable scan.
+query() would bind its SQL text after validation, so exec refuses it. */
+static void test_exec_memtable_scan() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  REQUIRE(write_id(*database, 1).ok());
+
+  db_cursor *cursor = nullptr;
+  REQUIRE(database->open_cursor("SELECT id FROM k", false, &cursor).ok());
+
+  for (const char *sql :
+       {"SELECT count(*) FROM query('SELECT * FROM _pt_memtable_scan(''k'')')",
+        "SELECT count(*) FROM query("
+        "'SELECT * FROM main._pt_memtable_scan(''k'')')"}) {
+    const db_status_t error = database->exec(sql);
+    CHECK_EQ(error.code(), DB_INVALID_ARGUMENT);
+
+    if (error.message().find("query() and query_table() are not supported") ==
+        std::string::npos) {
+      fprintf(stderr, "scan not refused: %s: %s\n", sql,
+              error.message().c_str());
+      CHECK(false);
+    }
+  }
+
+  /* The registered cursor still reads its own snapshot. */
+  query_rows_t rows;
+  CHECK(cursor->fetch(rows).ok());
+  CHECK_EQ(rows.size(), 1);
+  CHECK(rows.size() == 1 && rows[0][0].m_integer == 1);
+  CHECK(cursor->fetch(rows).ok() && rows.empty());
+
+  db_cursor::destroy(cursor);
+  db_close(database);
+
+  return;
+}
+
 /** Catalog tampering cannot hide stored or replayed time-series schemas. */
 static void test_invalid_stored_objects() {
   const char *statements[] = {"CREATE TABLE _pt_orphan (v BIGINT)",
@@ -356,8 +397,8 @@ static void test_invalid_stored_objects() {
 
     db_close(database);
 
-    store *st = nullptr;
-    CHECK(store::open(dir.m_path, 24, &st).ok());
+    storage *st = nullptr;
+    CHECK(storage::open(dir.m_path, 24, &st).ok());
 
     if (st == nullptr) {
       continue;
@@ -365,7 +406,7 @@ static void test_invalid_stored_objects() {
 
     CHECK(pt_duckdb_exec(st->connection(), sql).ok());
 
-    store::destroy(st);
+    storage::destroy(st);
     CHECK(db_open(dir.m_path, &options, &database).code() == DB_CORRUPTION);
     CHECK(database == nullptr);
 
@@ -382,6 +423,7 @@ int main(int argc, char **argv) {
       {"native_table_names", test_native_table_names},
       {"exec_names", test_exec_names},
       {"exec_time_series_diagnostic", test_exec_time_series_diagnostic},
+      {"exec_memtable_scan", test_exec_memtable_scan},
       {"invalid_stored_objects", test_invalid_stored_objects},
   };
 

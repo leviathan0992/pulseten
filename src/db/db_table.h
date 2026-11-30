@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * db_table.h
- *    Database-owned table objects and their S/X locks.
+ *    Time-series table objects and their S/X locks.
  *
- * db_tables maps each normalized name to one db_table, created on first use
- * and kept until close, so a pointer to it never dangles. An entry without a
- * schema only reserves the name for a first write.
+ * storage maps each normalized name to one db_table, created on first use
+ * and retained after publication. A slot can be unused, declared without
+ * columns, or initialized by a first write.
  *
  * A table's S/X lock orders operations: writes to existing columns and
  * queries take S; adding columns takes X. Each schema version is immutable
@@ -23,12 +23,10 @@
 
 #include <atomic>
 #include <cstddef>
-#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,7 +35,8 @@
 #include "ut.h"
 
 /** Forward declarations. */
-class db;
+class storage;
+class db_table_lock_guard;
 class memtable;
 struct ingest_plan_t;
 class query_cancel;
@@ -67,14 +66,14 @@ struct db_table_info_t {
   std::optional<uint32_t> m_retention_hours;
 };
 
-/** A stable table object retained until database close.
+/** A table object retained until database close once published.
 A slot can be unused, declared without columns, or initialized.
 An empty schema does not imply that a SQL table exists. */
 class db_table final : private ut_noncopyable {
  public:
   /** Retain the current immutable time-series schema.
   @return the schema, or NULL before its columns are initialized */
-  schema_ref_t schema() const { return (std::atomic_load(&m_schema)); }
+  schema_ref_t schema() const { return (std::atomic_load(&m_latest_schema)); }
 
   /** Check whether this slot names a declared or initialized table. */
   bool exists() const { return (m_declared.load() || schema() != nullptr); }
@@ -82,26 +81,17 @@ class db_table final : private ut_noncopyable {
   /** In-memory incarnation of this name; advances after a committed drop. */
   uint64_t generation() const { return (m_generation.load()); }
 
-  /** Publish a time-series schema while writes are serialized. */
-  void publish_schema(schema_ref_t schema);
-
-  /** Resolve a previously accepted version; NULL if it is unknown. */
+  /** Resolve a registered schema version; NULL if it is unknown. */
   schema_ref_t schema(schema_version_t version) const;
 
-  /** Prepare a schema, reserve its batch, then publish the version.
-  Caller serializes reservation and schema changes for this table. */
-  db_status_t reserve_write(memtable &mt, batch_seq_t seq, ingest_plan_t &plan);
-
  private:
-  friend class db_tables;
-  friend class db;
-  friend class db_cursor;
+  friend class storage;
 
   /** Guards own the table lock through each operation. */
-  friend class db_table_lock;
+  friend class db_table_lock_guard;
 
 #ifdef PT_TESTING
-  friend class db_tables_test_access;
+  friend class storage_test_access;
 #endif /* PT_TESTING */
 
   /** Check the batch and schema change against the retained schema. */
@@ -113,11 +103,20 @@ class db_table final : private ut_noncopyable {
   db_status_t prepare_schema(const ingest_plan_t &plan,
                              schema_ref_t &out) const;
 
+  /** Reserve the batch and register its immutable schema before WAL I/O. */
+  db_status_t reserve_write(memtable *mt, batch_seq_t seq, ingest_plan_t &plan);
+
+  void register_schema(schema_ref_t schema);
+
+  /** Publish the highest registered version under the directory lock.
+  Schema writers hold table X through publication; recovery runs alone. */
+  void publish_latest_schema();
+
   /* ================= Table operation serialization ================== */
 
   /** Serializes operations and schema changes; acquired before write and
   schema mutexes. */
-  ut_rwlock m_lock;
+  ut_rwlock m_table_lock;
 
   /* ======================== Schema versions ========================= */
 
@@ -130,9 +129,8 @@ class db_table final : private ut_noncopyable {
 
   /* ================== Atomically published schema =================== */
 
-  /** Current immutable schema; readers use atomic_load without a table lock.
-  Publication uses atomic_store while m_schema_mutex is held. */
-  schema_ref_t m_schema;
+  /** Latest published schema. Readers use atomic_load without a table lock. */
+  schema_ref_t m_latest_schema;
 
   /** Publish a new incarnation only after clearing the previous table state. */
   std::atomic<uint64_t> m_generation{0};
@@ -140,76 +138,42 @@ class db_table final : private ut_noncopyable {
   /** A persisted declaration reserves the name before schema initialization. */
   std::atomic<bool> m_declared{false};
 
-  /** Fixed after recovery or first reservation; read under the table lock. */
+  /** Fixed at declaration, recovery or first write publication. Read under the
+  table or directory lock. */
   uint32_t m_partition_duration_hours{0};
 
-  /** Retention override, published under table X and snapshot X. */
+  /** Retention override, published under table, storage and directory X. */
   std::optional<uint32_t> m_retention_hours;
-};
 
-/** Own table-name slots until close. Returned pointers remain valid across
-insertions and failed operations; no entry is erased while the database is
-open. */
-class db_tables final : private ut_noncopyable {
- public:
-  /** Find or create a name slot. Release the cache lock before taking its S/X
-  lock. The cache must outlive every operation using the returned pointer.
-  @param[out] out table object, or NULL on failure
-  @return DB_SUCCESS or DB_OUT_OF_MEMORY */
-  db_status_t find_or_create(const std::string &name, db_table *&out);
+  /* ========== Slot claims, protected by storage::m_tables_mutex ========== */
 
-  /** Find an existing slot without creating one.
-  @return its stable pointer, or NULL */
-  db_table *find(const std::string &name) const;
-
-  /** Copy stable slots in name order; callers inspect state after releasing
-  the directory mutex. Slots remain alive until close. */
-  void collect_entries(
-      std::vector<std::pair<std::string, db_table *>> &entries) const;
-
-  /** Restore a persistent name with no column directory before WAL replay. */
-  db_status_t restore_declared(const std::string &name);
-
-  /** Collect all declared and initialized names, replacing the output. */
-  void collect_names(std::set<std::string> &names) const;
-
-  /** Restore a stored table schema before WAL replay.
-  @return DB_SUCCESS, DB_CORRUPTION for duplicates, or DB_OUT_OF_MEMORY */
-  db_status_t restore_schema(const schema_t &schema);
-
- private:
-#ifdef PT_TESTING
-  /** Cache inspection belongs to the test support code. */
-  friend class db_tables_test_access;
-#endif /* PT_TESTING */
-
-  /* ======================== Table directory ========================= */
-
-  /** Protects this group; released before table operations or I/O. */
-  mutable ut_shared_mutex_t m_mutex;
-
-  /** Owned objects; map keys provide their normalized names. */
-  std::map<std::string, std::unique_ptr<db_table>> m_entries;
+  /** Outstanding guard claims on a provisional slot. The last release erases
+  the slot if it has never been published. */
+  size_t m_slot_claim_count{0};
 };
 
 /** Own one table lock, shared or exclusive, until release or scope exit.
 The table must outlive this guard. Acquisition starts from an empty guard;
 changing modes requires releasing it first, then revalidating protected state.
 */
-class db_table_lock final : private ut_noncopyable {
+class db_table_lock_guard final : private ut_noncopyable {
  public:
   /** Release the currently held mode. */
-  ~db_table_lock() { release(); }
+  ~db_table_lock_guard() { release(); }
 
   /** Acquire a table lock, observing database failure and query cancellation.
   No database or table state mutex remains held during the wait.
-  @param[in] cancel optional request state, alive until acquisition returns
-  @param[in] timeout_ms wait limit; 0 waits without a deadline
+  @param[in]  cancel      optional request state, alive until acquisition
+                          returns
+  @param[in]  timeout_ms  wait limit; 0 waits without a deadline
   @return DB_SUCCESS with the lock held; DB_FENCED, DB_INTERRUPTED or
   DB_LOCK_TIMEOUT leaves this guard empty */
-  db_status_t acquire(db &database, db_table &table, db_table_lock_mode_t mode,
+  db_status_t acquire(storage *st, db_table &table, db_table_lock_mode_t mode,
                       const query_cancel *cancel = nullptr,
                       uint32_t timeout_ms = 0);
+
+  /** Release the held mode, retaining the slot across an upgrade. */
+  void unlock_mode();
 
   /** Release the held mode; an empty guard needs no action. */
   void release();
@@ -218,9 +182,7 @@ class db_table_lock final : private ut_noncopyable {
   db_table *table() const { return (m_table); }
 
   /** Check whether this guard holds the given table. */
-  bool holds(const db_table *table) const {
-    return (m_table != nullptr && m_table == table);
-  }
+  bool holds(const db_table &table) const { return (m_table == &table); }
 
   /** Check whether this guard holds an exclusive lock. */
   bool exclusive() const {
@@ -228,46 +190,20 @@ class db_table_lock final : private ut_noncopyable {
   }
 
  private:
+  /** The directory records slot claims on the guard. */
+  friend class storage;
+
+  /** Directory holding this guard's slot claim; NULL without a claim. */
+  storage *m_storage{nullptr};
+
+  /** Name of the claimed slot; the map key, stable while the slot lives. */
+  const std::string *m_slot_name{nullptr};
+
   /** Held table; NULL while empty or waiting. */
   db_table *m_table{nullptr};
 
   /** Mode of the held lock; meaningful only when m_table is non-NULL. */
   db_table_lock_mode_t m_mode{db_table_lock_mode_t::SHARED};
-};
-
-/** Release table locks after an operation's transaction and snapshots end.
-Shared acquisitions can be released by the thread that closes a cursor. */
-class db_table_locks final : private ut_noncopyable {
- public:
-  /** Release every acquired mode in reverse order. */
-  ~db_table_locks() { release(); }
-
-  /** Release every held mode and leave the guard empty. */
-  void release() {
-    while (!m_locks.empty()) {
-      m_locks.pop_back();
-    }
-
-    return;
-  }
-
-  /** Check whether this operation already holds a mode on the object. */
-  bool holds(const db_table *table) const {
-    for (const db_table_lock &lock : m_locks) {
-      if (lock.holds(table)) {
-        return (true);
-      }
-    }
-
-    return (false);
-  }
-
- private:
-  /** The database acquires sorted requests through its single-table flow. */
-  friend class db;
-
-  /** Stable, nonmovable guards in acquisition order. */
-  std::deque<db_table_lock> m_locks;
 };
 
 #endif /* db_table_h */

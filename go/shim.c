@@ -106,8 +106,26 @@ pulseten_status_t pt_go_result_fetch(pulseten_result_t *result,
                                      uint32_t *n_rows, char **msg) {
   const pulseten_status_t status = pulseten_result_fetch(result, n_rows);
   *msg = pt_go_copy_error_message(status);
+  if (status != PULSETEN_OK || *n_rows == 0) {
+    return (status);
+  }
 
-  return (status);
+  /* Go time.Time has no representation for DuckDB's two infinities. */
+  const uint32_t columns = pulseten_result_column_count(result);
+  for (uint32_t col = 0; col < columns; ++col) {
+    if (pulseten_result_column_type(result, col) == PULSETEN_TYPE_TIMESTAMP) {
+      for (uint32_t row = 0; row < *n_rows; ++row) {
+        const int64_t value = pulseten_result_int64(result, col, row);
+        if (value == INT64_MAX || value == -INT64_MAX) {
+          *n_rows = 0;
+          *msg =
+              strdup("infinite DATE or TIMESTAMP cannot be read as time.Time");
+          return (PULSETEN_INVALID_ARGUMENT);
+        }
+      }
+    }
+  }
+  return (PULSETEN_OK);
 }
 
 /** Read a query plan and copy any failure message for Go. */

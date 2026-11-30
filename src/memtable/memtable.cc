@@ -6,7 +6,7 @@
  * memtable.cc
  *    In-memory store with ordered publication and deferred freeing.
  *
- * One deque holds (reclaimed, reserved]. Publication and storage commit
+ * Fixed-size blocks index batches by sequence. Publication and storage commit
  * advance visible and flushed. Registered query intervals retain only the
  * entries they cover, without taking a reference to each batch.
  *
@@ -61,7 +61,6 @@ db_status_t memtable::create(batch_seq_t start_seq, uint64_t limit_bytes,
   mt->m_seq.m_flushed_seq = start_seq;
   mt->m_seq.m_visible_seq = start_seq;
   mt->m_seq.m_reserved_seq = start_seq;
-  mt->m_seq.m_reclaimed_seq = start_seq;
 
   *out = mt;
 
@@ -74,10 +73,7 @@ void memtable::validate() const {
 
   ut_a(m_seq.m_flushed_seq <= m_seq.m_visible_seq);
   ut_a(m_seq.m_visible_seq <= m_seq.m_reserved_seq);
-  ut_a(m_seq.m_reclaimed_seq <= m_seq.m_flushed_seq);
-  ut_a(m_entries.size() == m_seq.m_reserved_seq - m_seq.m_reclaimed_seq);
 #ifdef PT_TESTING
-  ut_a(m_retired_write_count <= m_seq.m_flushed_seq - m_seq.m_reclaimed_seq);
   ut_a(m_retired_ranges.empty() == (m_retired_write_count == 0));
 #endif
 
@@ -88,8 +84,10 @@ void memtable::validate() const {
 memtable::~memtable() {
   ut_a(m_snapshot_pins.empty());
 
-  for (batch_t *entry : m_entries) {
-    ut_delete(entry);
+  for (auto &[id, block] : m_blocks) {
+    for (batch_t *entry : block.m_slots) {
+      ut_delete(entry);
+    }
   }
 }
 
@@ -115,7 +113,9 @@ db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
     return (DB_OUT_OF_MEMORY);
   }
 
-  m_entries.push_back(entry);
+  block_t &block = m_blocks[seq / BLOCK_SIZE];
+  block.m_slots[seq % BLOCK_SIZE] = entry;
+  ++block.m_used;
 
   std::swap(*entry, batch);
 
@@ -134,12 +134,14 @@ db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
   return (DB_SUCCESS);
 }
 
-/** Locate an unreclaimed sequence in the deque while holding m_mutex. */
+/** Locate an unreclaimed sequence in the index while holding m_mutex. */
 batch_t &memtable::entry(batch_seq_t seq) {
   ut_ad(m_mutex.is_owned());
-  ut_a(seq > m_seq.m_reclaimed_seq && seq <= m_seq.m_reserved_seq);
 
-  batch_t *ptr = m_entries[seq - m_seq.m_reclaimed_seq - 1];
+  auto block = m_blocks.find(seq / BLOCK_SIZE);
+  ut_a(block != m_blocks.end());
+
+  batch_t *ptr = block->second.m_slots[seq % BLOCK_SIZE];
   ut_a(ptr != nullptr);
 
   return (*ptr);
@@ -175,11 +177,16 @@ batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries) {
 void memtable::detach_retired(batch_seq_t first, batch_seq_t last,
                               reclaimer &removed) {
   ut_ad(m_mutex.is_owned());
-  ut_a(first > m_seq.m_reclaimed_seq && last <= m_seq.m_flushed_seq);
+
+  ut_a(last <= m_seq.m_flushed_seq);
   ut_ad(first <= last);
 
   for (batch_seq_t seq = first;; ++seq) {
-    batch_t *&entry = m_entries[seq - m_seq.m_reclaimed_seq - 1];
+    auto block = m_blocks.find(seq / BLOCK_SIZE);
+    ut_a(block != m_blocks.end());
+
+    const size_t slot = seq % BLOCK_SIZE;
+    batch_t *entry = block->second.m_slots[slot];
 
     ut_a(entry != nullptr);
 
@@ -192,7 +199,10 @@ void memtable::detach_retired(batch_seq_t first, batch_seq_t last,
 #endif
 
     removed.add(entry);
-    entry = nullptr;
+    block->second.m_slots[slot] = nullptr;
+    if (--block->second.m_used == 0) {
+      m_blocks.erase(block);
+    }
 
     if (seq == last) {
       break;
@@ -272,12 +282,6 @@ void memtable::reclaim(reclaimer &removed) {
 
   m_retired_ranges.swap(retained);
 
-  /* Keep sequence-to-slot offsets stable until empty slots reach the front. */
-  while (!m_entries.empty() && m_entries.front() == nullptr) {
-    m_entries.pop_front();
-    ++m_seq.m_reclaimed_seq;
-  }
-
   validate();
 
   return;
@@ -330,31 +334,31 @@ void memtable::retire(batch_seq_t flushed_seq) {
   return;
 }
 
-/** Register a boundary before fixing the stored transaction snapshot. */
+/** Register the current visible interval. */
 void memtable::pin_snapshot(memtable::snapshot_t &snapshot) {
-  ut_a(snapshot.m_owner == nullptr);
+  ut_a(snapshot.m_memtable == nullptr);
 
   ut_lock_guard_t lock(m_mutex);
 
-  snapshot.m_owner = this;
-  snapshot.m_base_seq = m_seq.m_flushed_seq;
+  snapshot.m_memtable = this;
+  snapshot.m_flushed_seq = m_seq.m_flushed_seq;
   snapshot.m_visible_seq = m_seq.m_visible_seq;
 
-  if (snapshot.m_base_seq == snapshot.m_visible_seq) {
+  if (snapshot.m_flushed_seq == snapshot.m_visible_seq) {
     return;
   }
 
-  ++m_snapshot_pins[{snapshot.m_base_seq, snapshot.m_visible_seq}];
+  ++m_snapshot_pins[{snapshot.m_flushed_seq, snapshot.m_visible_seq}];
 
   return;
 }
 
 /** Remove one protection of an interval. */
-void memtable::unregister_snapshot(batch_seq_t base_seq,
+void memtable::unregister_snapshot(batch_seq_t flushed_seq,
                                    batch_seq_t visible_seq) {
   ut_ad(m_mutex.is_owned());
 
-  const auto pin = m_snapshot_pins.find({base_seq, visible_seq});
+  const auto pin = m_snapshot_pins.find({flushed_seq, visible_seq});
   ut_a(pin != m_snapshot_pins.end());
   ut_a(pin->second > 0);
 
@@ -365,53 +369,25 @@ void memtable::unregister_snapshot(batch_seq_t base_seq,
   return;
 }
 
-/** Reconcile the interval with the stored transaction, without visiting
-batches. */
-db_status_t memtable::align_snapshot(batch_seq_t flushed_seq,
-                                     memtable::snapshot_t &snapshot) {
-  reclaimer removed;
-  ut_lock_guard_t lock(m_mutex);
-  ut_a(snapshot.m_owner == this);
-
-  if (flushed_seq < snapshot.m_base_seq || flushed_seq > m_seq.m_visible_seq) {
-    return (DB_CORRUPTION);
-  }
-
-  if (snapshot.m_base_seq < snapshot.m_visible_seq &&
-      flushed_seq != snapshot.m_base_seq) {
-    unregister_snapshot(snapshot.m_base_seq, snapshot.m_visible_seq);
-  }
-
-  if (flushed_seq >= snapshot.m_visible_seq) {
-    snapshot.m_visible_seq = flushed_seq;
-  } else if (flushed_seq != snapshot.m_base_seq) {
-    ++m_snapshot_pins[{flushed_seq, snapshot.m_visible_seq}];
-  }
-
-  snapshot.m_base_seq = flushed_seq;
-  reclaim(removed);
-
-  return (DB_SUCCESS);
-}
-
 /** Release the interval before allowing prefix reclamation. */
 void memtable::release_snapshot(memtable::snapshot_t &snapshot) {
-  if (snapshot.m_owner == nullptr) {
+  if (snapshot.m_memtable == nullptr) {
     return;
   }
 
   reclaimer removed;
-  ut_lock_guard_t lock(m_mutex);
-  ut_a(snapshot.m_owner == this);
 
-  if (snapshot.m_base_seq < snapshot.m_visible_seq) {
-    unregister_snapshot(snapshot.m_base_seq, snapshot.m_visible_seq);
+  ut_lock_guard_t lock(m_mutex);
+  ut_a(snapshot.m_memtable == this);
+
+  if (snapshot.m_flushed_seq < snapshot.m_visible_seq) {
+    unregister_snapshot(snapshot.m_flushed_seq, snapshot.m_visible_seq);
   }
 
-  snapshot.m_owner = nullptr;
-
-  snapshot.m_base_seq = 0;
+  snapshot.m_memtable = nullptr;
+  snapshot.m_flushed_seq = 0;
   snapshot.m_visible_seq = 0;
+
   reclaim(removed);
 
   return;
@@ -423,8 +399,9 @@ void memtable::schema_versions(
     std::map<std::string, schema_version_t> &versions) {
   versions.clear();
 
-  ut_a(snapshot.m_owner == this);
-  if (snapshot.m_visible_seq == snapshot.m_base_seq) {
+  ut_a(snapshot.m_memtable == this);
+
+  if (snapshot.m_visible_seq == snapshot.m_flushed_seq) {
     return;
   }
 
@@ -434,10 +411,10 @@ void memtable::schema_versions(
   static const size_t scan_batches = 64;
   batch_seq_t seq = snapshot.m_visible_seq;
 
-  while (seq > snapshot.m_base_seq && !pending.empty()) {
+  while (seq > snapshot.m_flushed_seq && !pending.empty()) {
     const batch_t *entries[scan_batches];
     const size_t count =
-        std::min<batch_seq_t>(scan_batches, seq - snapshot.m_base_seq);
+        std::min<batch_seq_t>(scan_batches, seq - snapshot.m_flushed_seq);
 
     {
       ut_lock_guard_t lock(m_mutex);
@@ -459,7 +436,7 @@ void memtable::schema_versions(
   return;
 }
 
-/** Read a bounded number of deque slots; the interval keeps them alive. */
+/** Read a bounded number of slots; the interval keeps them alive. */
 size_t memtable::scan_batches(const memtable::snapshot_t &snapshot,
                               const std::string &table_name, batch_seq_t &seq,
                               const batch_t **batches, size_t capacity) {
@@ -468,8 +445,8 @@ size_t memtable::scan_batches(const memtable::snapshot_t &snapshot,
   {
     ut_lock_guard_t lock(m_mutex);
 
-    ut_a(snapshot.m_owner == this);
-    ut_a(seq >= snapshot.m_base_seq && seq <= snapshot.m_visible_seq);
+    ut_a(snapshot.m_memtable == this);
+    ut_a(seq >= snapshot.m_flushed_seq && seq <= snapshot.m_visible_seq);
     ut_a(capacity > 0);
 
     if (seq == snapshot.m_visible_seq) {
@@ -477,20 +454,19 @@ size_t memtable::scan_batches(const memtable::snapshot_t &snapshot,
     }
 
     n = std::min<batch_seq_t>(capacity, snapshot.m_visible_seq - seq);
-    ut_a(seq >= m_seq.m_reclaimed_seq);
+    size_t copied = 0;
+    while (copied < n) {
+      const batch_seq_t first = seq + copied + 1;
+      const auto block = m_blocks.find(first / BLOCK_SIZE);
+      ut_a(block != m_blocks.end());
 
-    const size_t offset = seq - m_seq.m_reclaimed_seq;
+      const size_t offset = first % BLOCK_SIZE;
+      const size_t count = std::min(n - copied, BLOCK_SIZE - offset);
+      std::copy_n(block->second.m_slots.begin() + offset, count,
+                  batches + copied);
 
-    ut_a(offset <= m_entries.size());
-    ut_a(n <= m_entries.size() - offset);
-
-    auto entry = m_entries.begin() + static_cast<std::ptrdiff_t>(offset);
-
-    for (size_t i = 0; i < n; ++i, ++entry) {
-      ut_a(*entry != nullptr);
-      batches[i] = *entry;
+      copied += count;
     }
-
     seq += n;
   }
 
@@ -527,6 +503,7 @@ void memtable::stats(memtable::stats_t &stats) {
 #ifdef PT_TESTING
   stats.m_live_writes = m_seq.m_reserved_seq - m_seq.m_flushed_seq;
   stats.m_live_rows = m_live_rows;
+  stats.m_allocated_blocks = m_blocks.size();
   stats.m_retired_write_count = m_retired_write_count;
   stats.m_retired_bytes = m_retired_bytes;
 #endif

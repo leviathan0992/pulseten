@@ -22,7 +22,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include "store.h"
+#include "storage.h"
 #include "wal.h"
 
 /** Preserve errno before formatting diagnostics. */
@@ -49,7 +49,7 @@ static db_status_t db_directory_stat(int parent, const std::string &name,
   return (DB_SUCCESS);
 }
 
-/** Only singly-linked regular files can be owned removal candidates. */
+/** Accept a regular file with one name; WAL pairs are checked separately. */
 static bool db_directory_regular(const struct stat &info) {
   return (S_ISREG(info.st_mode) && info.st_nlink == 1);
 }
@@ -126,8 +126,8 @@ static bool db_directory_spill_name(const std::string &name) {
 static bool db_directory_owned_name(const std::string &name) {
   batch_seq_t first = 0;
 
-  return (name == DB_DIRECTORY_LOCK || name == STORE_FILE_NAME ||
-          name == std::string(STORE_FILE_NAME) + ".wal" ||
+  return (name == DB_DIRECTORY_LOCK || name == STORAGE_FILE_NAME ||
+          name == std::string(STORAGE_FILE_NAME) + ".wal" ||
           wal_parse_file_name(name.c_str(), first) ||
           wal_parse_incomplete_file_name(name, first));
 }
@@ -328,15 +328,15 @@ db_status_t db_directory::prepare_open(bool create_if_missing,
     }
   }
 
-  const bool has_store =
-      std::binary_search(names.begin(), names.end(), STORE_FILE_NAME);
-  const std::string duckdb_wal = std::string(STORE_FILE_NAME) + ".wal";
-  const std::string duckdb_spill = std::string(STORE_FILE_NAME) + ".tmp";
+  const bool has_storage =
+      std::binary_search(names.begin(), names.end(), STORAGE_FILE_NAME);
+  const std::string duckdb_wal = std::string(STORAGE_FILE_NAME) + ".wal";
+  const std::string duckdb_spill = std::string(STORAGE_FILE_NAME) + ".tmp";
 
-  if (has_store) {
+  if (has_storage) {
     struct stat storage{};
     if (const db_status_t err =
-            db_directory_stat(m_directory, STORE_FILE_NAME, storage);
+            db_directory_stat(m_directory, STORAGE_FILE_NAME, storage);
         !err.ok()) {
       return (err);
     }
@@ -352,25 +352,29 @@ db_status_t db_directory::prepare_open(bool create_if_missing,
       continue;
     }
 
-    if (has_store && (name == STORE_FILE_NAME || name == duckdb_wal ||
-                      name == duckdb_spill)) {
+    if (has_storage && (name == STORAGE_FILE_NAME || name == duckdb_wal ||
+                        name == duckdb_spill)) {
       continue;
     }
 
-    /* A store with recovery files is a published database. */
-    if (has_store) {
+    /* A storage file with recovery files is a published database. */
+    if (has_storage) {
       return (DB_SUCCESS);
     }
 
-    /* Recovery files without their store mean data was lost. */
-    const dberr_t code = db_directory_owned_name(name) || name == duckdb_spill
-                             ? DB_CORRUPTION
-                             : DB_INVALID_ARGUMENT;
+    /* Recovery files without their storage file mean data was lost. */
+    if (db_directory_owned_name(name) || name == duckdb_spill) {
+      return (db_status_t(DB_CORRUPTION,
+                          "required storage file is missing; found " + name));
+    }
 
-    return (db_status_t(code, "required storage file is missing"));
+    /* Refuse to create a database among files that are not its own. */
+    return (
+        db_status_t(DB_INVALID_ARGUMENT,
+                    "directory is not empty and holds no database: " + name));
   }
 
-  if (!has_store && !create_if_missing) {
+  if (!has_storage && !create_if_missing) {
     return (db_status_t(DB_INVALID_ARGUMENT,
                         "database does not exist (create_if_missing is off)"));
   }
@@ -419,6 +423,30 @@ db_status_t db_directory::manifest_spill(os_file_t spill,
   return (DB_SUCCESS);
 }
 
+/** A crash can leave the two names from WAL publication on one inode. */
+static bool db_directory_wal_pair(os_file_t parent, const std::string &name,
+                                  const struct stat &info) {
+  if (!S_ISREG(info.st_mode) || info.st_nlink != 2) {
+    return (false);
+  }
+
+  batch_seq_t seq = 0;
+  std::string peer;
+  if (wal_parse_file_name(name.c_str(), seq)) {
+    peer = name + ".init";
+  } else if (wal_parse_incomplete_file_name(name, seq)) {
+    peer = wal_file_name(seq);
+  } else {
+    return (false);
+  }
+
+  struct stat other{};
+
+  return (fstatat(parent, peer.c_str(), &other, AT_SYMLINK_NOFOLLOW) == 0 &&
+          other.st_dev == info.st_dev && other.st_ino == info.st_ino &&
+          other.st_nlink == 2);
+}
+
 /** Validate the whole tree, spill children included, before any deletion. */
 db_status_t db_directory::manifest(std::vector<entry_t> &entries) const {
   entries.clear();
@@ -438,7 +466,7 @@ db_status_t db_directory::manifest(std::vector<entry_t> &entries) const {
       return (err);
     }
 
-    if (name == std::string(STORE_FILE_NAME) + ".tmp") {
+    if (name == std::string(STORAGE_FILE_NAME) + ".tmp") {
       if (!S_ISDIR(entry.m_stat.st_mode)) {
         return (db_status_t(DB_INVALID_ARGUMENT,
                             "spill path is not an owned directory"));
@@ -457,7 +485,8 @@ db_status_t db_directory::manifest(std::vector<entry_t> &entries) const {
         return (listed);
       }
     } else if (!db_directory_owned_name(name) ||
-               !db_directory_regular(entry.m_stat)) {
+               (!db_directory_regular(entry.m_stat) &&
+                !db_directory_wal_pair(m_directory, name, entry.m_stat))) {
       return (
           db_status_t(DB_INVALID_ARGUMENT, "unowned database entry: " + name));
     }
@@ -502,7 +531,9 @@ db_status_t db_directory::remove_entry(os_file_t parent, const entry_t &entry) {
   }
 
   if (now.st_dev != entry.m_stat.st_dev || now.st_ino != entry.m_stat.st_ino ||
-      (!S_ISDIR(now.st_mode) && !db_directory_regular(now))) {
+      (!S_ISDIR(now.st_mode) && !db_directory_regular(now) &&
+       !(parent == m_directory && entry.m_stat.st_nlink == 2 &&
+         db_directory_wal_pair(parent, entry.m_name, now)))) {
     return (
         db_status_t(DB_INVALID_ARGUMENT,
                     "database entry changed during deletion: " + entry.m_name));
@@ -612,7 +643,7 @@ db_status_t db_directory::remove_database() {
 
   const auto storage = std::find_if(
       entries.begin(), entries.end(),
-      [](const entry_t &entry) { return (entry.m_name == STORE_FILE_NAME); });
+      [](const entry_t &entry) { return (entry.m_name == STORAGE_FILE_NAME); });
 
   if (storage != entries.end()) {
     if (const db_status_t err = remove_entry(m_directory, *storage);
@@ -633,7 +664,8 @@ db_status_t db_directory::remove_database() {
 
   UT_DEBUG_SYNC("directory.drop.storage_removed");
   for (const entry_t &entry : entries) {
-    if (entry.m_name == STORE_FILE_NAME || entry.m_name == DB_DIRECTORY_LOCK) {
+    if (entry.m_name == STORAGE_FILE_NAME ||
+        entry.m_name == DB_DIRECTORY_LOCK) {
       continue;
     }
 

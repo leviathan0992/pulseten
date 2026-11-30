@@ -39,10 +39,10 @@ class ingest_planner final : private ut_noncopyable {
       : m_base_columns(schema != nullptr
                            ? std::span<const schema_column_t>(schema->m_columns)
                            : std::span<const schema_column_t>()),
-        m_plan(plan) {}
+        m_plan(&plan) {}
 
   /** Plan a batch; the caller discards partial output on failure. */
-  db_status_t plan(const std::string &table_name, const ingest_point_t *points,
+  db_status_t plan(const std::string *table_name, const ingest_point_t *points,
                    uint32_t n_points);
 
  private:
@@ -78,21 +78,22 @@ class ingest_planner final : private ut_noncopyable {
 
   /** Number of columns in the batch, including newly added columns. */
   size_t column_count() const {
-    return (m_base_columns.size() + m_plan.m_new_columns.size());
+    return (m_base_columns.size() + m_plan->m_new_columns.size());
   }
 
   /** Resolve an id across the existing columns and the new suffix. */
   const schema_column_t &column_at(size_t id) const {
     const size_t base_count = m_base_columns.size();
+
     return (id < base_count ? m_base_columns[id]
-                            : m_plan.m_new_columns[id - base_count]);
+                            : m_plan->m_new_columns[id - base_count]);
   }
 
   /** Existing columns held stable by the caller throughout planning. */
   const std::span<const schema_column_t> m_base_columns;
 
   /** New columns and batch data owned by the caller. */
-  ingest_plan_t &m_plan;
+  ingest_plan_t *const m_plan;
 
   /** Reuse column ids when successive rows have the same layout. */
   column_slot_t m_tag_slots[SCHEMA_MAX_COLUMNS]{};
@@ -253,7 +254,7 @@ db_status_t ingest_planner::resolve_column(
   /* An existing column keeps its column type and data type. */
   const schema_column_t *col = schema_find_column(m_base_columns, normalized);
   if (col == nullptr) {
-    col = schema_find_column(m_plan.m_new_columns, normalized);
+    col = schema_find_column(m_plan->m_new_columns, normalized);
   }
 
   if (col != nullptr) {
@@ -282,7 +283,7 @@ db_status_t ingest_planner::resolve_column(
     def.m_data_type = data_type;
 
     col_id = def.m_id;
-    m_plan.m_new_columns.push_back(std::move(def));
+    m_plan->m_new_columns.push_back(std::move(def));
   }
 
   slot = {name, name_len, data_type, col_id};
@@ -533,7 +534,7 @@ db_status_t ingest_validate_times(const ingest_point_t *points,
 /** Check and plan a batch; ingest_plan() resets the plan on failure.
 @return DB_SUCCESS, DB_INVALID_ARGUMENT, DB_SCHEMA_CONFLICT or
   DB_LIMIT_EXCEEDED; the caller resets partial output on failure */
-db_status_t ingest_planner::plan(const std::string &table_name,
+db_status_t ingest_planner::plan(const std::string *table_name,
                                  const ingest_point_t *points,
                                  uint32_t n_points) {
   /* Start from the current schema, or a new table with only "time". */
@@ -545,7 +546,7 @@ db_status_t ingest_planner::plan(const std::string &table_name,
     time_col.m_column_type = column_type_t::TIME;
     time_col.m_data_type = data_type_t::TIMESTAMP;
 
-    m_plan.m_new_columns.push_back(std::move(time_col));
+    m_plan->m_new_columns.push_back(std::move(time_col));
   }
 
   /* First pass: check every point and resolve its columns. */
@@ -566,8 +567,8 @@ db_status_t ingest_planner::plan(const std::string &table_name,
   }
 
   /* Second pass: fill the batch. */
-  batch_t &batch = m_plan.m_batch;
-  batch.m_table_name = table_name;
+  batch_t &batch = m_plan->m_batch;
+  batch.m_table_name = *table_name;
   init_batch(n_points, batch);
 
   size_t next = 0;
@@ -584,10 +585,10 @@ db_status_t ingest_planner::plan(const std::string &table_name,
 }
 
 /** Check the remaining input constraints and build the write plan. */
-db_status_t ingest_plan(const schema_t *schema, const std::string &table_name,
+db_status_t ingest_plan(const schema_t *schema, const std::string *table_name,
                         const ingest_point_t *points, uint32_t n_points,
                         ingest_plan_t &plan) {
-  ut_a(schema == nullptr || schema->m_name == table_name);
+  ut_a(schema == nullptr || schema->m_name == *table_name);
   ut_ad(points != nullptr && n_points > 0 && n_points <= INGEST_MAX_POINTS);
   plan = ingest_plan_t();
 

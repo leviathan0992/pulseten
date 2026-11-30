@@ -31,20 +31,6 @@ PulseTen is an embedded time-series database built on [DuckDB](https://duckdb.or
 - **Crash recovery.** Time-series writes are group-committed to a write-ahead log and replayed on open, so a process crash loses nothing. By default a power loss may lose the most recent writes; optional WAL sync makes each write durable before it returns.
 - **Embeddable.** A single header and a self-contained static library. Ships with native Go bindings.
 
-## When to Use
-
-PulseTen fits when one application stores its own time-series data:
-
-- metrics and sensor data on a server, a desktop, a gateway or a router;
-- analytics over recent and historical data in the same query;
-- time-series data joined with reference data in SQL tables.
-
-It does not fit when:
-
-- several processes or machines need the same database: a database directory can be open only once at a time, and a second open fails with `PULSETEN_LOCKED`;
-- single points must be updated or deleted: time-series tables only grow, and old data leaves by retention or by dropping the table;
-- the platform is Windows, which is not supported.
-
 ## Architecture
 
 ```mermaid
@@ -79,19 +65,6 @@ PulseTen is compared with Prometheus TSDB and SQLite on the TSBS `cpu-only` use 
 ![Ingestion throughput, disk usage and query latency at 1,000 hosts](docs/assets/benchmark.svg)
 
 See [docs/benchmark.md](docs/benchmark.md) for the setup and the full results, including all 16 query types at 100 and 1,000 hosts.
-
-## Data Model
-
-A **point** is one row of a time-series table:
-
-| Part | Type | Example |
-| --- | --- | --- |
-| Table | | `cpu` |
-| Time | Microseconds, UTC | `2026-01-01 00:00:00` |
-| Tags | Strings that identify the source | `host=web-1` |
-| Fields | BOOLEAN, BIGINT, DOUBLE or VARCHAR | `usage=12.5` |
-
-A write creates its table if the table does not exist yet, and creates the columns it names for the first time. A table declared in advance with `pulseten_create_table` (Go: `CreateTable`) gets its columns from its first write. A column keeps its type; a write that gives it another type is rejected. In SQL, tags, fields and `time` are ordinary columns.
 
 ## Example
 

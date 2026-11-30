@@ -63,7 +63,7 @@ uint64_t ut_debug::failures(const char *name) const {
 /** Install or replace one hook. */
 void ut_debug::set(const char *name, std::function<void()> callback,
                    int count) {
-  auto next =
+  std::shared_ptr<const std::function<void()>> next =
       std::make_shared<const std::function<void()>>(std::move(callback));
   std::shared_ptr<const std::function<void()>> previous;
 

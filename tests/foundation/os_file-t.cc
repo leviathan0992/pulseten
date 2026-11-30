@@ -38,19 +38,18 @@ static bool fail_sync = false;
 
 typedef int (*fsync_fn_t)(int);
 
-/** Observe the directory descriptor and inject the test's sync failure.
-@param[in]  fd  directory descriptor observed before syncing or injecting EIO
-@return 0 on successful fsync, or -1 with errno set for the injected/real
-  failure */
-extern "C" int fsync(int fd) {
-  struct stat actual;
+/** Count calls made on the expected directory descriptor. */
+static void observe_sync(int fd) {
+  struct stat actual{};
   if (fstat(fd, &actual) != 0 || actual.st_dev != expected_parent.st_dev ||
       actual.st_ino != expected_parent.st_ino) {
     ++wrong_parent;
   }
-
   ++sync_calls;
+}
 
+extern "C" int fsync(int fd) {
+  observe_sync(fd);
   if (fail_sync) {
     errno = EIO;
 
@@ -69,6 +68,24 @@ extern "C" int fsync(int fd) {
   return (real_fsync(fd));
 }
 
+#ifdef __APPLE__
+static int fullsync_errno = 0;
+static bool interrupt_fullsync = false;
+static int test_fullsync(int fd) {
+  observe_sync(fd);
+  if (interrupt_fullsync) {
+    interrupt_fullsync = false;
+    errno = EINTR;
+    return (-1);
+  }
+  errno = fullsync_errno;
+  if (errno == 0 && fail_sync) {
+    errno = EIO;
+  }
+  return (errno == 0 ? 0 : -1);
+}
+#endif
+
 /** Expect synchronization of this parent directory.
 @param[in]  path  directory whose device and inode the next fsync calls must
                   match */
@@ -78,6 +95,11 @@ static void expect_parent(const char *path) {
   sync_calls = 0;
   wrong_parent = 0;
   fail_sync = false;
+#ifdef __APPLE__
+  os_test_dir_fullsync = test_fullsync;
+  fullsync_errno = 0;
+  interrupt_fullsync = false;
+#endif
 
   return;
 }
@@ -114,6 +136,35 @@ static void test_parent_paths() {
 
   return;
 }
+
+#ifdef __APPLE__
+static void test_fullsync_fallback() {
+  test_dir_t parent;
+  expect_parent(parent.m_path);
+  interrupt_fullsync = true;
+  const std::string retry = parent.file("retry");
+  CHECK(os_dir_create(retry.c_str()).ok());
+  CHECK(sync_calls == 2 && wrong_parent == 0);
+  CHECK(rmdir(retry.c_str()) == 0);
+
+  for (const int unsupported : {ENOTSUP, EINVAL}) {
+    expect_parent(parent.m_path);
+    fullsync_errno = unsupported;
+    const std::string path = parent.file("fallback");
+    CHECK(os_dir_create(path.c_str()).ok());
+    CHECK(sync_calls == 2 && wrong_parent == 0);
+    CHECK(rmdir(path.c_str()) == 0);
+  }
+
+  expect_parent(parent.m_path);
+  fullsync_errno = ENOTSUP;
+  fail_sync = true;
+  const std::string failed = parent.file("fallback_failure");
+  CHECK(os_dir_create(failed.c_str()).code() == DB_IO_ERROR);
+  CHECK(sync_calls == 2 && wrong_parent == 0);
+  CHECK(rmdir(failed.c_str()) == 0);
+}
+#endif
 
 /** A failed parent sync is reported, and a retry syncs again. */
 static void test_failed_sync_and_retry() {
@@ -251,6 +302,9 @@ static void test_file_errors_and_outputs() {
 /** Run file durability, directory locking and error propagation tests. */
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
+#ifdef __APPLE__
+      {"fullsync_fallback", test_fullsync_fallback},
+#endif
       {"parent_paths", test_parent_paths},
       {"failed_sync_and_retry", test_failed_sync_and_retry},
       {"failed_create", test_failed_create},
