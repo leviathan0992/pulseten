@@ -209,7 +209,7 @@ static inline std::vector<const batch_t *> snapshot_batches(
     const batch_t *batches[7];
     const size_t count =
         snapshot.m_memtable->scan_batches(snapshot, table_name, seq, batches,
-                                       sizeof(batches) / sizeof(batches[0]));
+                                          sizeof(batches) / sizeof(batches[0]));
     result.insert(result.end(), batches, batches + count);
   }
 

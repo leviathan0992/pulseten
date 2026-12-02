@@ -41,7 +41,7 @@ class memtable final : private ut_noncopyable {
   /** Protects the batches in (m_flushed_seq, m_visible_seq].
   Release the registration before destroying the memtable. */
   struct snapshot_t : private ut_noncopyable {
-    /** Memtable this snapshot is registered with, even for an empty interval. */
+    /** Memtable holding the registration, even for an empty interval. */
     memtable *m_memtable{nullptr};
 
     /** Highest sequence already in DuckDB when this snapshot was pinned. */

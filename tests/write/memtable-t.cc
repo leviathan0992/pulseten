@@ -849,7 +849,8 @@ static void test_interval_reclamation_model() {
       }
 
       const auto batches = snapshot_batches(*snapshot, "m");
-      CHECK(batches.size() == snapshot->m_visible_seq - snapshot->m_flushed_seq);
+      CHECK(batches.size() ==
+            snapshot->m_visible_seq - snapshot->m_flushed_seq);
 
       batch_seq_t candidate = snapshot->m_flushed_seq;
 
