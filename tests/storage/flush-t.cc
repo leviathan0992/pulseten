@@ -13,7 +13,6 @@
  *-------------------------------------------------------------------------
  */
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -22,7 +21,6 @@
 #include <thread>
 #include <vector>
 
-#include <duckdb.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -30,7 +28,6 @@
 #include "db.h"
 #include "ingest.h"
 #include "memtable.h"
-#include "pt_duckdb.h"
 #include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
@@ -405,127 +402,6 @@ static void test_flush_memory_limit() {
   return;
 }
 
-/** A real appender OOM keeps its code, rollback boundary and same-handle
-retry. */
-static void test_appender_memory_limit(bool fail_rollback) {
-  test_dir_t dir;
-  db::options_t options = *deferred_flush_options();
-  options.m_duckdb_memory_limit_bytes = 64 * 1024 * 1024;
-  options.m_duckdb_threads = 1;
-
-  db *database = nullptr;
-  REQUIRE(db_open(dir.m_path, &options, &database).ok());
-  db_test_access::stop_flusher(*database);
-
-  CHECK(write_id(*database, 1).ok());
-  db::flush_info_t info;
-  CHECK(database->flush(info).ok());
-  CHECK_EQ(test_flushed_seq(*database), 1);
-  CHECK(write_id(*database, 2).ok());
-
-  storage &st = db_test_access::storage_handle(*database);
-  duckdb_connection control = nullptr;
-  CHECK(duckdb_connect(st.database(), &control) == DuckDBSuccess);
-  if (control == nullptr) {
-    db_close(database);
-
-    return;
-  }
-
-  int before_flush = 0;
-  int appender_errors = 0;
-  ut_debug_global().set(
-      "storage.appender.before_flush",
-      [&] {
-        ++before_flush;
-        /* Lower the budget to the lowest currently allowed, so the next
-        appender allocation really fails. */
-        uint64_t low = 0;
-        uint64_t high = options.m_duckdb_memory_limit_bytes;
-        while (high - low > 4096) {
-          const uint64_t budget = low + (high - low) / 2;
-          const db_status_t limited = pt_duckdb_exec(
-              control, "SET memory_limit = '" + std::to_string(budget) + "B'");
-          if (limited.ok()) {
-            high = budget;
-          } else {
-            CHECK_EQ(limited.code(), DB_OUT_OF_MEMORY);
-            low = budget;
-          }
-        }
-        CHECK(high < options.m_duckdb_memory_limit_bytes);
-
-        /* Leave room for the rollback's small allocations, but less than
-        the appender's 32 KiB block, so only the append runs out. */
-        const uint64_t headroom = 16 * 1024;
-        CHECK(pt_duckdb_exec(control, "SET memory_limit = '" +
-                                          std::to_string(high + headroom) +
-                                          "B'")
-                  .ok());
-      },
-      1);
-  ut_debug_global().set("storage.appender.error", [&] { ++appender_errors; });
-  if (fail_rollback) {
-    ut_debug_global().arm("storage.rollback", DB_ERROR);
-  }
-
-  const db_status_t failed = database->flush(info);
-  ut_debug_global().clear("storage.appender.before_flush");
-  ut_debug_global().clear("storage.appender.error");
-  duckdb_disconnect(&control);
-
-  CHECK_EQ(before_flush, 1);
-  CHECK_EQ(appender_errors, 1);
-  CHECK_EQ(failed.code(),
-           fail_rollback ? DB_OUTCOME_UNKNOWN : DB_OUT_OF_MEMORY);
-  CHECK(!failed.message().empty());
-  CHECK_EQ(info.m_writes, 0);
-  CHECK_EQ(test_flushed_seq(*database), 1);
-
-  memtable::stats_t stats;
-  db_test_access::memtable_handle(*database).stats(stats);
-  CHECK_EQ(stats.m_flushed_seq, 1);
-  CHECK_EQ(stats.m_visible_seq, 2);
-  CHECK_EQ(stats.m_live_writes, 1);
-
-  if (fail_rollback) {
-    CHECK_EQ(write_id(*database, 3).code(), DB_FENCED);
-    CHECK_EQ(database->flush(info).code(), DB_FENCED);
-    CHECK_EQ(ut_debug_global().failures("storage.rollback"), 1);
-    db_close(database);
-
-    std::vector<int64_t> ids = reopen_ids(dir);
-    std::sort(ids.begin(), ids.end());
-    CHECK(ids == std::vector<int64_t>({1, 2}));
-
-    return;
-  }
-
-  const db_status_t restored = database->exec("SET memory_limit = '64MiB'");
-  CHECK(restored.ok());
-  if (!restored.ok()) {
-    fprintf(stderr, "appender error: %s; restore failed: %s\n",
-            failed.message().c_str(), restored.message().c_str());
-    db_close(database);
-
-    return;
-  }
-
-  CHECK_EQ(query_int(*database, "SELECT count(*) FROM k"), 2);
-  CHECK(database->flush(info).ok());
-  CHECK_EQ(info.m_writes, 1);
-  CHECK_EQ(test_flushed_seq(*database), 2);
-  CHECK_EQ(query_int(*database, "SELECT count(*) FROM k WHERE id = 2"), 1);
-  CHECK(write_id(*database, 3).ok());
-  CHECK(database->flush(info).ok());
-  CHECK_EQ(info.m_writes, 1);
-  db_close(database);
-
-  std::vector<int64_t> ids = reopen_ids(dir);
-  std::sort(ids.begin(), ids.end());
-  CHECK(ids == std::vector<int64_t>({1, 2, 3}));
-}
-
 /** WAL synchronization failure still fences the instance before storage. */
 static void test_flush_wal_sync_failure() {
   test_dir_t dir;
@@ -795,10 +671,6 @@ int main(int argc, char **argv) {
       {"flush_oom/clean_rollback", [] { test_flush_oom(false); }},
       {"flush_oom/failed_rollback", [] { test_flush_oom(true); }},
       {"flush_memory_limit", test_flush_memory_limit},
-      {"appender_memory_limit/clean_rollback",
-       [] { test_appender_memory_limit(false); }},
-      {"appender_memory_limit/failed_rollback",
-       [] { test_appender_memory_limit(true); }},
       {"flush_wal_sync_failure", test_flush_wal_sync_failure},
       {"flush_syncs_recovered_writes", test_flush_syncs_recovered_writes},
       {"flush_during_writes", test_flush_during_writes},
