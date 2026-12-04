@@ -19,7 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <shared_mutex>
 #include <signal.h>
 #include <string>
 #include <thread>
@@ -138,7 +137,7 @@ static void test_shared_lookup() {
   std::atomic<bool> done{false};
   db_table *found = nullptr;
 
-  std::unique_lock<ut_rwlock> held(storage_test_access::lock(*original));
+  ut_write_lock<ut_rwlock> held(storage_test_access::lock(*original));
   std::thread lookup([&] {
     done = storage_test_access::install_table_slot(tables, "cpu", found).ok();
   });
@@ -622,7 +621,7 @@ static void test_creation_lock() {
             db_test_access::storage_handle(*database), "created", table)
             .ok());
 
-  std::shared_lock<ut_rwlock> held(storage_test_access::lock(*table));
+  ut_read_lock<ut_rwlock> held(storage_test_access::lock(*table));
   const size_t count = 4;
   std::vector<db_status_t> statuses(count, DB_ERROR);
   std::vector<std::thread> writers;
@@ -1125,7 +1124,7 @@ static void test_cancelled_query_open(bool snapshot_wait) {
 
   db_table *table = storage_test_access::find_table_slot(
       db_test_access::storage_handle(*database), "m");
-  std::unique_lock<ut_shared_mutex_t> storage_write;
+  ut_write_lock<> storage_write;
 
   if (snapshot_wait) {
     storage_write = storage_test_access::lock_snapshot(
@@ -1429,8 +1428,7 @@ static void test_cancelled_snapshot_retry(bool fallback) {
     const ut_unique_lock_t lock = storage_test_access::lock_flush(st);
     cancel_while_locked();
   } else {
-    const std::unique_lock<ut_shared_mutex_t> lock =
-        storage_test_access::lock_snapshot(st);
+    const ut_write_lock<> lock = storage_test_access::lock_snapshot(st);
     cancel_while_locked();
   }
   reader.join();
@@ -2626,7 +2624,7 @@ static void test_default_lock_wait() {
 
   db_table *table = storage_test_access::find_table_slot(
       db_test_access::storage_handle(*database), "k");
-  std::unique_lock<ut_rwlock> names(db_test_access::namespace_lock(*database));
+  ut_write_lock<ut_rwlock> names(db_test_access::namespace_lock(*database));
 
   std::atomic<bool> create_started{false};
   std::atomic<bool> create_done{false};
@@ -2674,8 +2672,7 @@ static void test_namespace_timeout() {
   db *database = open_declarations(dir, options);
   CHECK(database->create_table("m", {}).ok());
   {
-    std::unique_lock<ut_rwlock> names(
-        db_test_access::namespace_lock(*database));
+    ut_write_lock<ut_rwlock> names(db_test_access::namespace_lock(*database));
 
     const db_status_t created = database->create_table("next", {});
     const db_status_t dropped = database->drop_table("m");

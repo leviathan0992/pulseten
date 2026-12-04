@@ -172,7 +172,7 @@ class test_memtable final : private ut_noncopyable {
   }
 
   /** Read a bounded set of a table's batches from a pinned interval. */
-  size_t scan_batches(const snapshot_t &snapshot, const std::string &name,
+  size_t scan_batches(const snapshot_t *snapshot, const std::string &name,
                       batch_seq_t &seq, const batch_t **out, size_t capacity) {
     return (m_memtable->scan_batches(snapshot, name, seq, out, capacity));
   }
@@ -208,7 +208,7 @@ static inline std::vector<const batch_t *> snapshot_batches(
   while (seq < snapshot.m_visible_seq) {
     const batch_t *batches[7];
     const size_t count =
-        snapshot.m_memtable->scan_batches(snapshot, table_name, seq, batches,
+        snapshot.m_memtable->scan_batches(&snapshot, table_name, seq, batches,
                                           sizeof(batches) / sizeof(batches[0]));
     result.insert(result.end(), batches, batches + count);
   }

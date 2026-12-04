@@ -15,7 +15,6 @@
 #include <chrono>
 #include <mutex>
 #include <set>
-#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -253,7 +252,7 @@ db_status_t db::create_table(const std::string &input,
     return (err);
   }
 
-  std::shared_lock<ut_rwlock> names(m_namespace_lock, std::adopt_lock);
+  ut_read_lock<ut_rwlock> names(m_namespace_lock, std::adopt_lock);
 
   /* Reject a known name before waiting; X rechecks it below. */
   const db_table *table_entry = m_storage->find_table(name);
@@ -304,7 +303,7 @@ db_status_t db::drop_table(const std::string &input) {
     return (err);
   }
 
-  std::shared_lock<ut_rwlock> names(m_namespace_lock, std::adopt_lock);
+  ut_read_lock<ut_rwlock> names(m_namespace_lock, std::adopt_lock);
 
   db_table_lock_guard lock;
   if (const db_status_t err = m_storage->lock_existing_table(name, lock);
@@ -369,7 +368,7 @@ db_status_t db::write(const char *table_name, size_t table_name_length,
     return (err);
   }
 
-  std::shared_lock<ut_rwlock> namespace_lock(m_namespace_lock, std::defer_lock);
+  ut_read_lock<ut_rwlock> namespace_lock(m_namespace_lock, std::defer_lock);
 
   const db_table *table = m_storage->find_table(name);
   const uint64_t generation = table == nullptr ? 0 : table->generation();
@@ -379,8 +378,7 @@ db_status_t db::write(const char *table_name, size_t table_name_length,
       return (err);
     }
 
-    namespace_lock =
-        std::shared_lock<ut_rwlock>(m_namespace_lock, std::adopt_lock);
+    namespace_lock = ut_read_lock<ut_rwlock>(m_namespace_lock, std::adopt_lock);
   }
 
   return (m_storage->write(name, generation, points, n_points));
@@ -411,7 +409,7 @@ db_status_t db::exec(const std::string &sql, query_cancel *cancel,
   }
 
   /* Prevent SQL and time-series tables from claiming the same name. */
-  std::unique_lock<ut_rwlock> namespace_lock(m_namespace_lock, std::defer_lock);
+  ut_write_lock<ut_rwlock> namespace_lock(m_namespace_lock, std::defer_lock);
 
   query_command command(std::move(params));
   if (const db_status_t err = command.init(m_storage->database(), sql, cancel);
@@ -425,7 +423,7 @@ db_status_t db::exec(const std::string &sql, query_cancel *cancel,
     }
 
     namespace_lock =
-        std::unique_lock<ut_rwlock>(m_namespace_lock, std::adopt_lock);
+        ut_write_lock<ut_rwlock>(m_namespace_lock, std::adopt_lock);
   }
 
   /* Collect time-series table names for SQL validation. */

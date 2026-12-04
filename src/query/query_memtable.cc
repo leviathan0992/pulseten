@@ -101,6 +101,7 @@ static void query_memtable_bind(duckdb_bind_info info) {
 
   if (snapshot != nullptr) {
     duckdb_value name_value = duckdb_bind_get_parameter(info, 0);
+
     char *name = duckdb_get_varchar(name_value);
     duckdb_destroy_value(&name_value);
 
@@ -123,6 +124,7 @@ static void query_memtable_bind(duckdb_bind_info info) {
   query_memtable_bind_t *bind = ut_new<query_memtable_bind_t>();
   if (bind == nullptr) {
     query_registry::instance().record_error(token, DB_OUT_OF_MEMORY);
+
     duckdb_bind_set_error(info, "out of memory");
 
     return;
@@ -138,7 +140,9 @@ static void query_memtable_bind(duckdb_bind_info info) {
         duckdb_create_logical_type(pt_duckdb_convert_type(col.m_data_type));
     if (data_type == nullptr) {
       ut_delete(bind);
+
       query_registry::instance().record_error(token, DB_OUT_OF_MEMORY);
+
       duckdb_bind_set_error(info, "out of memory");
 
       return;
@@ -232,21 +236,21 @@ static void query_memtable_copy_column(const batch_t &b, idx_t col_id,
     switch (col.m_data_type) {
       case data_type_t::BOOLEAN:
         static_cast<bool *>(data)[out_row] = col.m_booleans[r] != 0;
-        break;
 
+        break;
       case data_type_t::BIGINT:
         static_cast<int64_t *>(data)[out_row] = col.m_integers[r];
-        break;
 
+        break;
       case data_type_t::DOUBLE:
         static_cast<double *>(data)[out_row] = col.m_doubles[r];
-        break;
 
+        break;
       case data_type_t::TIMESTAMP:
         static_cast<duckdb_timestamp *>(data)[out_row].micros =
             col.m_integers[r];
-        break;
 
+        break;
       case data_type_t::VARCHAR: {
         const uint32_t start = col.m_string_offsets[r];
         const uint32_t len = col.m_string_offsets[r + 1] - start;
@@ -267,17 +271,18 @@ static void query_memtable_copy_column(const batch_t &b, idx_t col_id,
 @param[out]  output  next output chunk; size 0 marks the end */
 void query_memtable_scan_state::scan(const query_table_t *table,
                                      duckdb_data_chunk output) {
-  const memtable::snapshot_t &snapshot = *table->m_memtable_snapshot;
+  const memtable::snapshot_t *snapshot = table->m_memtable_snapshot;
+
   const idx_t capacity = duckdb_vector_size();
   idx_t filled = 0;
 
   while (filled < capacity) {
     if (m_batch_index == m_batch_count) {
-      if (m_seq == snapshot.m_visible_seq) {
+      if (m_seq == snapshot->m_visible_seq) {
         break;
       }
 
-      m_batch_count = snapshot.m_memtable->scan_batches(
+      m_batch_count = snapshot->m_memtable->scan_batches(
           snapshot, table->m_schema.m_name, m_seq, m_batches,
           sizeof(m_batches) / sizeof(m_batches[0]));
       m_batch_index = 0;
@@ -318,6 +323,7 @@ static void query_memtable_scan(duckdb_function_info info,
   const query_memtable_bind_t *bind =
       static_cast<const query_memtable_bind_t *>(
           duckdb_function_get_bind_data(info));
+
   query_memtable_scan_state *state = static_cast<query_memtable_scan_state *>(
       duckdb_function_get_init_data(info));
 

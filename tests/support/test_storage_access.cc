@@ -22,9 +22,8 @@ ut_unique_lock_t storage_test_access::lock_flush(storage &st) {
   return (ut_unique_lock_t(st.m_flush_mutex));
 }
 
-std::unique_lock<ut_shared_mutex_t> storage_test_access::lock_snapshot(
-    storage &st) {
-  return (std::unique_lock<ut_shared_mutex_t>(st.m_snapshot_mutex));
+ut_write_lock<> storage_test_access::lock_snapshot(storage &st) {
+  return (ut_write_lock<>(st.m_snapshot_mutex));
 }
 
 db_status_t storage_test_access::append(storage &st, batch_seq_t base_seq,

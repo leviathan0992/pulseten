@@ -22,7 +22,6 @@
 #include <memory>
 #include <mutex>
 #include <set>
-#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -814,7 +813,7 @@ db_status_t storage::create_table(const std::string &name,
                                   std::optional<uint32_t> retention_hours,
                                   db_table &table) {
   ut_lock_guard_t flush(m_flush_mutex);
-  std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex);
+  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (err);
@@ -831,7 +830,7 @@ db_status_t storage::create_table(const std::string &name,
     set_status(err);
   } else if (err.ok()) {
     /* Publish the declaration only after its catalog transaction commits. */
-    std::unique_lock<ut_shared_mutex_t> directory(m_tables_mutex);
+    ut_write_lock<> directory(m_tables_mutex);
     table.m_partition_duration_hours = partition_hours;
     table.m_retention_hours = retention_hours;
     table.m_declared.store(true);
@@ -844,7 +843,7 @@ db_status_t storage::create_table(const std::string &name,
 /** Drop a table and retire its logical incarnation under the same lock. */
 db_status_t storage::drop_table(const std::string &name, db_table &table) {
   ut_lock_guard_t flush(m_flush_mutex);
-  std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex);
+  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (err);
@@ -856,7 +855,7 @@ db_status_t storage::drop_table(const std::string &name, db_table &table) {
   } else if (err.ok()) {
     /* Clear the dropped incarnation while retaining its stable name slot. */
     ut_lock_guard_t writes(m_write_mutex);
-    std::unique_lock<ut_shared_mutex_t> directory(m_tables_mutex);
+    ut_write_lock<> directory(m_tables_mutex);
     std::lock_guard<std::mutex> schemas(table.m_schema_mutex);
 
     std::atomic_store(&table.m_latest_schema, schema_ref_t{});
@@ -922,7 +921,7 @@ db_status_t storage::set_table_options(const std::string &name,
                                        std::optional<uint32_t> retention_hours,
                                        db_table &table) {
   ut_lock_guard_t flush(m_flush_mutex);
-  std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex);
+  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (err);
@@ -934,7 +933,7 @@ db_status_t storage::set_table_options(const std::string &name,
     set_status(err);
   } else if (err.ok()) {
     {
-      std::unique_lock<ut_shared_mutex_t> directory(m_tables_mutex);
+      ut_write_lock<> directory(m_tables_mutex);
       table.m_retention_hours = retention_hours;
     }
     advance_snapshot_version();
@@ -2047,7 +2046,7 @@ db_status_t storage::acquire_table_slot(const std::string &name, db_table *&out,
     return (DB_SUCCESS);
   }
 
-  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_write_lock<> lock(m_tables_mutex);
 
   auto it = m_tables.find(name);
   if (it == m_tables.end()) {
@@ -2071,7 +2070,7 @@ db_status_t storage::acquire_table_slot(const std::string &name, db_table *&out,
 db_status_t storage::install_table_slot(const std::string &name,
                                         db_table *&out) {
   out = nullptr;
-  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_write_lock<> lock(m_tables_mutex);
 
   auto it = m_tables.find(name);
   if (it == m_tables.end()) {
@@ -2092,7 +2091,7 @@ db_status_t storage::install_table_slot(const std::string &name,
 
 /** Read an entry while protecting the cache structure, not its contents. */
 db_table *storage::find_table_slot(const std::string &name) const {
-  std::shared_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_read_lock<> lock(m_tables_mutex);
 
   const auto it = m_tables.find(name);
 
@@ -2115,7 +2114,7 @@ db_table *storage::find_table_slot(const std::string &name) const {
 
 /** Release one claim; the last release reclaims a never-published slot. */
 void storage::release_table_slot(const std::string &name) {
-  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_write_lock<> lock(m_tables_mutex);
   const auto it = m_tables.find(name);
   ut_a(it != m_tables.end());
 
@@ -2139,7 +2138,7 @@ void storage::release_table_slot(const std::string &name) {
 /** Copy table settings and retain immutable schemas from one directory view. */
 void storage::collect_tables(std::vector<db_table_info_t> &tables) const {
   tables.clear();
-  std::shared_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_read_lock<> lock(m_tables_mutex);
   tables.reserve(m_tables.size());
   for (const auto &[name, table] : m_tables) {
     schema_ref_t schema = table->schema();
@@ -2165,7 +2164,7 @@ db_status_t storage::restore_declared(const std::string &name, db_table *&out) {
     return (err);
   }
 
-  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_write_lock<> lock(m_tables_mutex);
   if (out->exists()) {
     return (DB_CORRUPTION);
   }
@@ -2178,7 +2177,7 @@ db_status_t storage::restore_declared(const std::string &name, db_table *&out) {
 /** Include declarations while excluding unused slots from failed writes. */
 void storage::collect_table_names(std::set<std::string> &names) const {
   names.clear();
-  std::shared_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_read_lock<> lock(m_tables_mutex);
   for (const auto &[name, table] : m_tables) {
     if (table->exists()) {
       names.insert(name);
@@ -2198,7 +2197,7 @@ db_status_t storage::restore_schema(const schema_t &schema, db_table *&out) {
     return (err);
   }
 
-  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+  ut_write_lock<> lock(m_tables_mutex);
   if (out->schema() != nullptr) {
     return (DB_CORRUPTION);
   }
@@ -2237,7 +2236,7 @@ db_status_t storage::restore_write(db_table &table, memtable *mt,
   }
 
   if (!plan.m_new_columns.empty() || table.m_partition_duration_hours == 0) {
-    std::lock_guard<ut_shared_mutex_t> lock(m_tables_mutex);
+    ut_write_lock<> lock(m_tables_mutex);
     publish_write_schema(table, default_partition_hours);
   }
 
@@ -2498,7 +2497,7 @@ db_status_t storage::wait_for_memtable_space() {
     m_flusher_event.set();
 
     if (!waited) {
-      std::unique_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+      ut_write_lock<> lock(m_snapshot_mutex);
       m_stats.m_throttled_writes++;
       waited = true;
     }
@@ -2609,8 +2608,7 @@ void storage::publish_write_group(size_t count, batch_seq_t last_seq) {
   ut_ad(m_snapshot_mutex.is_owned());
 
   /* Keep catalog readers from observing a partially published group. */
-  std::unique_lock<ut_shared_mutex_t> directory(m_tables_mutex,
-                                                std::defer_lock);
+  ut_write_lock<> directory(m_tables_mutex, std::defer_lock);
   for (size_t i = 0; i < count; ++i) {
     const write_context &w = *m_writes[i];
     if (UT_LIKELY(w.m_plan.m_new_columns.empty())) {
@@ -2730,8 +2728,7 @@ db_status_t storage::commit_write(write_context &w) {
 
       /* Successful WAL groups publish under the snapshot lock. Failures can
       fence the database even while a query is fixing its snapshot. */
-      std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex,
-                                                   std::defer_lock);
+      ut_write_lock<> snapshot(m_snapshot_mutex, std::defer_lock);
       if (status.ok()) {
         snapshot.lock();
       }
@@ -2844,7 +2841,7 @@ void storage::stop_flusher() {
   }
 
   {
-    std::unique_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+    ut_write_lock<> lock(m_snapshot_mutex);
     m_flusher_stop_requested = true;
     m_flusher_event.set();
   }
@@ -2936,7 +2933,7 @@ db_status_t storage::flush_low(flush_info_t &info) {
   }
 
   /* Keep COMMIT, catalog publication and retirement in one snapshot change. */
-  std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex);
+  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (m_session.rollback(err));
@@ -2982,7 +2979,7 @@ db_status_t storage::flush(flush_info_t &info) {
 measured back from a given time. */
 db_status_t storage::expire(int64_t now_us) {
   ut_lock_guard_t flush(m_flush_mutex);
-  std::unique_lock<ut_shared_mutex_t> snapshot(m_snapshot_mutex);
+  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (err);
@@ -3026,7 +3023,7 @@ bool storage::flusher_wait(bool backoff) {
     m_flusher_event.wait_for(deadline - std::chrono::steady_clock::now());
     m_flusher_event.reset();
 
-    std::shared_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+    ut_read_lock<> lock(m_snapshot_mutex);
     if (m_flusher_stop_requested) {
       return (false);
     }
@@ -3083,7 +3080,7 @@ db_status_t storage::flusher_run() {
   }
 
   /* I/O is finished; lock only to update shared counters and the last error. */
-  std::unique_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+  ut_write_lock<> lock(m_snapshot_mutex);
 
   /* An expiry failure does not undo the completed flush. */
   if (flush_info.m_writes > 0) {
@@ -3118,7 +3115,7 @@ void *storage::flusher_main(void *arg) {
 
 /** Read the message of the latest background failure. */
 db_status_t storage::background_status() {
-  std::shared_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+  ut_read_lock<> lock(m_snapshot_mutex);
 
   return (m_last_background_error);
 }
@@ -3126,7 +3123,7 @@ db_status_t storage::background_status() {
 /** Collect database counters with their owning locks held. */
 void storage::stats(stats_t &stats) {
   {
-    std::shared_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
+    ut_read_lock<> lock(m_snapshot_mutex);
     stats = m_stats;
   }
 
@@ -3272,7 +3269,7 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
       }
     }
 
-    std::shared_lock<ut_shared_mutex_t> lock(m_snapshot_mutex, std::defer_lock);
+    ut_read_lock<> lock(m_snapshot_mutex, std::defer_lock);
     if (!storage_snapshot_lock(lock, cancel)) {
       return (DB_INTERRUPTED);
     }

@@ -132,7 +132,7 @@ class memtable final : private ut_noncopyable {
   release, allowing table-name filtering after unlocking. No index iterator
   escapes the lock.
   @return number of batch pointers written, possibly zero before EOF */
-  size_t scan_batches(const snapshot_t &snapshot, const std::string &table_name,
+  size_t scan_batches(const snapshot_t *snapshot, const std::string &table_name,
                       batch_seq_t &seq, const batch_t **batches,
                       size_t capacity);
 
@@ -187,7 +187,7 @@ class memtable final : private ut_noncopyable {
   /* ================= Batches and snapshot intervals ================= */
 
   /** Protects this group. Held briefly; no other lock is acquired under it. */
-  ut_mutex_t m_mutex;
+  ut_shared_mutex_t m_mutex;
 
   /** Fixed sequence blocks can be freed as soon as their last batch retires. */
   static constexpr size_t BLOCK_SIZE = 64;

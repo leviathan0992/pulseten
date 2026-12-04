@@ -263,7 +263,7 @@ static void test_event_wait_releases_mutex() {
 /** Exclusive locks exclude both modes; shared locks admit another reader. */
 static void test_shared_mutex() {
   ut_shared_mutex_t mutex;
-  std::unique_lock<ut_shared_mutex_t> writer(mutex);
+  ut_write_lock<> writer(mutex);
   ut_ad(mutex.is_owned());
   ut_ad(!mutex.is_owned_shared());
 
@@ -274,10 +274,10 @@ static void test_shared_mutex() {
     ut_ad(!mutex.is_owned());
     ut_ad(!mutex.is_owned_shared());
 
-    std::unique_lock<ut_shared_mutex_t> other_writer(mutex, std::try_to_lock);
+    ut_write_lock<> other_writer(mutex, std::try_to_lock);
     exclusive_blocked = !other_writer.owns_lock();
 
-    std::shared_lock<ut_shared_mutex_t> other_reader(mutex, std::try_to_lock);
+    ut_read_lock<> other_reader(mutex, std::try_to_lock);
     shared_blocked = !other_reader.owns_lock();
     ut_ad(!mutex.is_owned());
     ut_ad(!mutex.is_owned_shared());
@@ -290,7 +290,7 @@ static void test_shared_mutex() {
   writer.unlock();
   ut_ad(!mutex.is_owned());
 
-  std::shared_lock<ut_shared_mutex_t> reader(mutex);
+  ut_read_lock<> reader(mutex);
   ut_ad(!mutex.is_owned());
   ut_ad(mutex.is_owned_shared());
 
@@ -299,10 +299,10 @@ static void test_shared_mutex() {
   std::thread concurrent_reader([&] {
     ut_ad(!mutex.is_owned_shared());
 
-    std::unique_lock<ut_shared_mutex_t> other_writer(mutex, std::try_to_lock);
+    ut_write_lock<> other_writer(mutex, std::try_to_lock);
     exclusive_blocked = !other_writer.owns_lock();
 
-    std::shared_lock<ut_shared_mutex_t> other_reader(mutex);
+    ut_read_lock<> other_reader(mutex);
     shared_acquired = other_reader.owns_lock();
     ut_ad(!mutex.is_owned());
     ut_ad(mutex.is_owned_shared());
@@ -318,7 +318,7 @@ static void test_shared_mutex() {
 
   /* Unlocking one shared mutex must not clear another one's ownership. */
   ut_shared_mutex_t second;
-  std::shared_lock<ut_shared_mutex_t> second_reader(second);
+  ut_read_lock<> second_reader(second);
   reader.unlock();
   ut_ad(!mutex.is_owned_shared());
   ut_ad(second.is_owned_shared());
@@ -326,7 +326,7 @@ static void test_shared_mutex() {
   second_reader.unlock();
   ut_ad(!second.is_owned_shared());
 
-  std::shared_lock<ut_shared_mutex_t> try_reader(mutex, std::try_to_lock);
+  ut_read_lock<> try_reader(mutex, std::try_to_lock);
   if (try_reader.owns_lock()) {
     ut_ad(mutex.is_owned_shared());
 
@@ -334,7 +334,7 @@ static void test_shared_mutex() {
     ut_ad(!mutex.is_owned_shared());
   }
 
-  std::unique_lock<ut_shared_mutex_t> try_writer(mutex, std::try_to_lock);
+  ut_write_lock<> try_writer(mutex, std::try_to_lock);
   if (try_writer.owns_lock()) {
     ut_ad(mutex.is_owned());
 

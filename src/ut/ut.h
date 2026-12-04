@@ -403,6 +403,14 @@ struct ut_shared_mutex_t {
 using ut_shared_mutex_t = std::shared_mutex;
 #endif /* PT_DEBUG */
 
+/** Hold a shared mutex in read mode. */
+template <typename Mutex = ut_shared_mutex_t>
+using ut_read_lock = std::shared_lock<Mutex>;
+
+/** Hold a shared mutex in write mode. */
+template <typename Mutex = ut_shared_mutex_t>
+using ut_write_lock = std::unique_lock<Mutex>;
+
 /* ============================== Events ============================== */
 
 /** A notification retained until reset, shared by any number of waiters.

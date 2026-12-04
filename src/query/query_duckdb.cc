@@ -328,6 +328,7 @@ static duckdb::unique_ptr<duckdb::TableRef> query_replace_table(
 
   ut_a(ranges != nullptr);
 
+  /* The snapshot uses validated, lowercase table names as keys. */
   std::string name;
   if (!schema_normalize_table_name(input.table_name.data(),
                                    input.table_name.size(), name)

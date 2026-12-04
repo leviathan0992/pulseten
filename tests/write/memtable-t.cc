@@ -737,7 +737,7 @@ static void test_shared_and_empty_intervals() {
   /* Its EOF remains valid after the deque has reclaimed past this interval. */
   batch_seq_t seq = empty_snapshot.m_flushed_seq;
   const batch_t *batch = nullptr;
-  CHECK(mt->scan_batches(empty_snapshot, "m", seq, &batch, 1) == 0);
+  CHECK(mt->scan_batches(&empty_snapshot, "m", seq, &batch, 1) == 0);
   CHECK(seq == empty_snapshot.m_visible_seq);
 
   mt->release_snapshot(empty_snapshot);
@@ -932,17 +932,17 @@ static void test_bounded_interval_reads() {
 
   batch_seq_t seq = snapshot.m_flushed_seq;
   const batch_t *batches[64];
-  CHECK(mt->scan_batches(snapshot, "m", seq, batches, 64) == 0);
+  CHECK(mt->scan_batches(&snapshot, "m", seq, batches, 64) == 0);
   CHECK(seq == 64);
-  CHECK(mt->scan_batches(snapshot, "m", seq, batches, 64) == 58);
+  CHECK(mt->scan_batches(&snapshot, "m", seq, batches, 64) == 58);
   CHECK(seq == 128);
 
   mt->retire(150);
   CHECK(batches[0]->m_columns[1].m_integers[0] == 71);
   CHECK(batches[57]->m_columns[1].m_integers[0] == 128);
-  CHECK(mt->scan_batches(snapshot, "m", seq, batches, 64) == 22);
+  CHECK(mt->scan_batches(&snapshot, "m", seq, batches, 64) == 22);
   CHECK(seq == 150);
-  CHECK(mt->scan_batches(snapshot, "m", seq, batches, 64) == 0);
+  CHECK(mt->scan_batches(&snapshot, "m", seq, batches, 64) == 0);
 
   mt->release_snapshot(snapshot);
   test_memtable::destroy(mt);

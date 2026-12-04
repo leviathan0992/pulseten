@@ -16,9 +16,8 @@
 #error "test_storage_access.h requires the PulseTen test library"
 #endif
 
-#include <shared_mutex>
-
 #include "storage.h"
+#include "ut.h"
 
 /** Test-only access to storage state and lifecycle. */
 class storage_test_access final {
@@ -30,7 +29,7 @@ class storage_test_access final {
 
   /** Count stable name slots while holding the cache structure lock. */
   static size_t table_slot_count(const storage &st) {
-    std::shared_lock<ut_shared_mutex_t> lock(st.m_tables_mutex);
+    ut_read_lock<> lock(st.m_tables_mutex);
 
     return (st.m_tables.size());
   }
@@ -38,7 +37,7 @@ class storage_test_access final {
   /** Inspect a live slot's claim count under the directory lock. */
   static size_t table_slot_claim_count(const storage &st,
                                        const db_table &table) {
-    std::shared_lock<ut_shared_mutex_t> lock(st.m_tables_mutex);
+    ut_read_lock<> lock(st.m_tables_mutex);
 
     return (table.m_slot_claim_count);
   }
@@ -47,7 +46,7 @@ class storage_test_access final {
   static void collect_schemas(const storage &st,
                               std::vector<schema_ref_t> &schemas) {
     schemas.clear();
-    std::shared_lock<ut_shared_mutex_t> lock(st.m_tables_mutex);
+    ut_read_lock<> lock(st.m_tables_mutex);
 
     for (const auto &[name, table] : st.m_tables) {
       schema_ref_t schema = table->schema();
@@ -95,7 +94,7 @@ class storage_test_access final {
   static ut_unique_lock_t lock_flush(storage &st);
 
   /** Pause publication and new query snapshots for a test. */
-  static std::unique_lock<ut_shared_mutex_t> lock_snapshot(storage &st);
+  static ut_write_lock<> lock_snapshot(storage &st);
 
   /** Store test batches without setting up the WAL and memtable. */
   static db_status_t append(storage &st, batch_seq_t base_seq,

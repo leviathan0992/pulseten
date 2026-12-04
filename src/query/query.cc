@@ -286,7 +286,7 @@ std::string query_build_scan_sql(const std::string &name,
   }
 
   /* No partition overlaps and nothing is in the memtable: an empty
-result with the table's columns. */
+  result with the table's columns. */
   if (sql.empty()) {
     sql = "SELECT ";
 

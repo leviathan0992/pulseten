@@ -100,7 +100,7 @@ void memtable::destroy(memtable *mt) {
 
 /** Accept a validated batch and its table-owned schema version. */
 db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
-  ut_lock_guard_t lock(m_mutex);
+  ut_write_lock<> lock(m_mutex);
 
   ut_a(seq == m_seq.m_reserved_seq + 1);
   ut_a(batch.m_schema_version > 0 &&
@@ -136,7 +136,7 @@ db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
 
 /** Locate an unreclaimed sequence in the index while holding m_mutex. */
 batch_t &memtable::entry(batch_seq_t seq) {
-  ut_ad(m_mutex.is_owned());
+  ut_ad(m_mutex.is_owned() || m_mutex.is_owned_shared());
 
   auto block = m_blocks.find(seq / BLOCK_SIZE);
   ut_a(block != m_blocks.end());
@@ -149,7 +149,7 @@ batch_t &memtable::entry(batch_seq_t seq) {
 
 /** Publish the complete prefix whose WAL I/O db has finished successfully. */
 void memtable::publish(batch_seq_t seq) {
-  ut_lock_guard_t lock(m_mutex);
+  ut_write_lock<> lock(m_mutex);
 
   ut_a(seq > m_seq.m_visible_seq && seq <= m_seq.m_reserved_seq);
 
@@ -164,7 +164,7 @@ void memtable::publish(batch_seq_t seq) {
 batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries) {
   entries.clear();
 
-  ut_lock_guard_t lock(m_mutex);
+  ut_read_lock<> lock(m_mutex);
 
   for (batch_seq_t seq = m_seq.m_flushed_seq; seq < m_seq.m_visible_seq;) {
     entries.push_back(&entry(++seq));
@@ -291,7 +291,7 @@ void memtable::reclaim(reclaimer &removed) {
 void memtable::retire(batch_seq_t flushed_seq) {
   reclaimer removed;
 
-  ut_lock_guard_t lock(m_mutex);
+  ut_write_lock<> lock(m_mutex);
 
   ut_a(flushed_seq >= m_seq.m_flushed_seq);
   ut_a(flushed_seq <= m_seq.m_visible_seq);
@@ -338,7 +338,7 @@ void memtable::retire(batch_seq_t flushed_seq) {
 void memtable::pin_snapshot(memtable::snapshot_t &snapshot) {
   ut_a(snapshot.m_memtable == nullptr);
 
-  ut_lock_guard_t lock(m_mutex);
+  ut_write_lock<> lock(m_mutex);
 
   snapshot.m_memtable = this;
   snapshot.m_flushed_seq = m_seq.m_flushed_seq;
@@ -377,7 +377,7 @@ void memtable::release_snapshot(memtable::snapshot_t &snapshot) {
 
   reclaimer removed;
 
-  ut_lock_guard_t lock(m_mutex);
+  ut_write_lock<> lock(m_mutex);
   ut_a(snapshot.m_memtable == this);
 
   if (snapshot.m_flushed_seq < snapshot.m_visible_seq) {
@@ -417,7 +417,7 @@ void memtable::schema_versions(
                                                seq - snapshot.m_flushed_seq);
 
     {
-      ut_lock_guard_t lock(m_mutex);
+      ut_read_lock<> lock(m_mutex);
 
       for (size_t i = 0; i < count; ++i) {
         entries[i] = &entry(seq--);
@@ -437,23 +437,24 @@ void memtable::schema_versions(
 }
 
 /** Read a bounded number of slots; the interval keeps them alive. */
-size_t memtable::scan_batches(const memtable::snapshot_t &snapshot,
+size_t memtable::scan_batches(const memtable::snapshot_t *snapshot,
                               const std::string &table_name, batch_seq_t &seq,
                               const batch_t **batches, size_t capacity) {
   size_t n = 0;
 
   {
-    ut_lock_guard_t lock(m_mutex);
+    ut_read_lock<> lock(m_mutex);
 
-    ut_a(snapshot.m_memtable == this);
-    ut_a(seq >= snapshot.m_flushed_seq && seq <= snapshot.m_visible_seq);
+    ut_a(snapshot != nullptr && snapshot->m_memtable == this);
+    ut_a(seq >= snapshot->m_flushed_seq && seq <= snapshot->m_visible_seq);
     ut_a(capacity > 0);
 
-    if (seq == snapshot.m_visible_seq) {
+    if (seq == snapshot->m_visible_seq) {
       return (0);
     }
 
-    n = std::min<batch_seq_t>(capacity, snapshot.m_visible_seq - seq);
+    n = std::min<batch_seq_t>(capacity, snapshot->m_visible_seq - seq);
+
     size_t copied = 0;
     while (copied < n) {
       const batch_seq_t first = seq + copied + 1;
@@ -488,14 +489,14 @@ bool memtable::has_space() {
     return (true);
   }
 
-  ut_lock_guard_t lock(m_mutex);
+  ut_read_lock<> lock(m_mutex);
 
   return (m_live_bytes < m_limit_bytes);
 }
 
 /** Copy sequence boundaries and memory counters under the mutex. */
 void memtable::stats(memtable::stats_t &stats) {
-  ut_lock_guard_t lock(m_mutex);
+  ut_read_lock<> lock(m_mutex);
 
   stats.m_flushed_seq = m_seq.m_flushed_seq;
   stats.m_visible_seq = m_seq.m_visible_seq;
