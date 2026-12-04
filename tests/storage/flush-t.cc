@@ -454,6 +454,14 @@ static void test_appender_memory_limit(bool fail_rollback) {
           }
         }
         CHECK(high < options.m_duckdb_memory_limit_bytes);
+
+        /* Leave room for the rollback's small allocations, but less than
+        the appender's 32 KiB block, so only the append runs out. */
+        const uint64_t headroom = 16 * 1024;
+        CHECK(pt_duckdb_exec(control, "SET memory_limit = '" +
+                                          std::to_string(high + headroom) +
+                                          "B'")
+                  .ok());
       },
       1);
   ut_debug_global().set("storage.appender.error", [&] { ++appender_errors; });
