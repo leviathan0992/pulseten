@@ -60,9 +60,12 @@ jobs:
       - name: Analyze sources
         run: |
           # Diagnostics report only: .clang-tidy keeps WarningsAsErrors empty
-          # until the baseline is clean. The pattern is searched anywhere in
-          # each path, so anchor it to keep out DuckDB's own src/ tree.
-          run-clang-tidy-18 -p build-debug -quiet "^$GITHUB_WORKSPACE/src/"
+          # until the baseline is clean, and -Wno-error keeps the build's
+          # -Werror from turning compiler warnings into failures here. The
+          # pattern is searched anywhere in each path, so anchor it to keep out
+          # DuckDB's own src/ tree.
+          run-clang-tidy-18 -p build-debug -quiet -extra-arg=-Wno-error \
+            "^$GITHUB_WORKSPACE/src/"
 
   test:
     name: ${{ matrix.os }} ${{ matrix.build }}
