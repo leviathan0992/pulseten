@@ -101,8 +101,8 @@ void db_table_lock_guard::unlock_mode() {
   applying the plan */
 bool db_table::validate_plan(const ingest_plan_t &plan,
                              const schema_t *current) {
-  /* The table exists exactly when the plan does not create it. */
-  if ((current == nullptr) != plan.creates_table()) {
+  /* A NULL schema is exactly the case where the plan initializes it. */
+  if ((current == nullptr) != plan.initializes_schema()) {
     return (false);
   }
 

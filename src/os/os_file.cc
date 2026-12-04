@@ -79,9 +79,9 @@ db_status_t os_file_open(const char *path, os_file_open_mode_t mode,
   file = OS_FILE_CLOSED;
 
   int flags = O_RDWR | O_CLOEXEC;
-  if (mode == OS_FILE_CREATE) {
+  if (mode == os_file_open_mode_t::OS_FILE_CREATE) {
     flags |= O_CREAT | O_EXCL;
-  } else if (mode == OS_FILE_OPEN_OR_CREATE) {
+  } else if (mode == os_file_open_mode_t::OS_FILE_OPEN_OR_CREATE) {
     flags |= O_CREAT;
   }
 

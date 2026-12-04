@@ -73,7 +73,7 @@ struct query_range_t {
 };
 
 /** Time ranges by normalized table name; an absent table is unbounded. */
-typedef std::map<std::string, query_range_t> query_ranges_t;
+using query_ranges_t = std::map<std::string, query_range_t>;
 
 /** One value of a result. */
 struct query_value_t {
@@ -107,7 +107,7 @@ struct query_param_t {
 };
 
 /** Values of $1, $2, ... in order. */
-typedef std::vector<query_param_t> query_params_t;
+using query_params_t = std::vector<query_param_t>;
 
 /** One column of a result. */
 struct query_column_t {
@@ -119,7 +119,7 @@ struct query_column_t {
 };
 
 /** Rows of a result: rows[r][c] is the value of column c in row r. */
-typedef std::vector<std::vector<query_value_t>> query_rows_t;
+using query_rows_t = std::vector<std::vector<query_value_t>>;
 
 /** Configured decoding of one DuckDB result column. */
 class query_column_reader final {

@@ -147,8 +147,9 @@ class db_table final : private ut_noncopyable {
 
   /* ========== Slot claims, protected by storage::m_tables_mutex ========== */
 
-  /** Outstanding guard claims on a provisional slot. The last release erases
-  the slot if it has never been published. */
+  /** Outstanding guard claims on this slot. The last release reclaims a slot
+  that was never declared or published. Installed slots keep a zero count and
+  do not participate in claim-based reclamation. */
   size_t m_slot_claim_count{0};
 };
 

@@ -116,39 +116,35 @@ static bool pt_duckdb_read_cell(duckdb_vector vector, duckdb_type type,
       cell.m_integer = static_cast<bool *>(data)[row] ? 1 : 0;
 
       return (true);
-
     case DUCKDB_TYPE_UTINYINT:
       cell.m_integer = static_cast<uint8_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_INTEGER:
       cell.m_integer = static_cast<int32_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_UINTEGER:
       cell.m_integer = static_cast<uint32_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_BIGINT:
       cell.m_integer = static_cast<int64_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_UBIGINT:
+      /* Keep the bit pattern: metadata stores UINT64_MAX as a sentinel
+      (wal_id before the first WAL file) and every sequence is unsigned; the
+      reader casts the value back to uint64_t. */
       cell.m_integer = static_cast<int64_t>(static_cast<uint64_t *>(data)[row]);
 
       return (true);
-
     case DUCKDB_TYPE_VARCHAR: {
       duckdb_string_t *s = &static_cast<duckdb_string_t *>(data)[row];
       cell.m_string.assign(duckdb_string_t_data(s), duckdb_string_t_length(*s));
 
       return (true);
     }
-
     default:
       return (false);
   }
@@ -161,13 +157,19 @@ static db_status_t pt_duckdb_read_chunk(duckdb_result &result,
   const idx_t n_cols = duckdb_column_count(&result);
   const idx_t n = duckdb_data_chunk_get_size(chunk);
 
+  /* Fetch each column's vector and type once per chunk, not once per cell. */
+  std::vector<duckdb_vector> vectors(n_cols);
+  std::vector<duckdb_type> types(n_cols);
+  for (idx_t c = 0; c < n_cols; ++c) {
+    vectors[c] = duckdb_data_chunk_get_vector(chunk, c);
+    types[c] = duckdb_column_type(&result, c);
+  }
+
   for (idx_t r = 0; r < n; ++r) {
     std::vector<pt_duckdb_cell_t> row(n_cols);
 
     for (idx_t c = 0; c < n_cols; ++c) {
-      duckdb_vector vector = duckdb_data_chunk_get_vector(chunk, c);
-      if (!pt_duckdb_read_cell(vector, duckdb_column_type(&result, c), r,
-                               row[c])) {
+      if (!pt_duckdb_read_cell(vectors[c], types[c], r, row[c])) {
         return (db_status_t(DB_CORRUPTION,
                             "unexpected column type in internal query"));
       }
@@ -186,7 +188,6 @@ static db_status_t pt_duckdb_read_result(duckdb_result &result,
     case DUCKDB_RESULT_TYPE_NOTHING:
     case DUCKDB_RESULT_TYPE_CHANGED_ROWS:
       return (DB_SUCCESS);
-
     case DUCKDB_RESULT_TYPE_QUERY_RESULT:
       break;
 
@@ -286,16 +287,12 @@ duckdb_type pt_duckdb_convert_type(data_type_t type) {
   switch (type) {
     case data_type_t::BOOLEAN:
       return (DUCKDB_TYPE_BOOLEAN);
-
     case data_type_t::BIGINT:
       return (DUCKDB_TYPE_BIGINT);
-
     case data_type_t::DOUBLE:
       return (DUCKDB_TYPE_DOUBLE);
-
     case data_type_t::TIMESTAMP:
       return (DUCKDB_TYPE_TIMESTAMP);
-
     case data_type_t::VARCHAR:
       return (DUCKDB_TYPE_VARCHAR);
   }

@@ -85,7 +85,7 @@ struct pt_duckdb_cell_t {
 };
 
 /** Rows of a query result. */
-typedef std::vector<std::vector<pt_duckdb_cell_t>> pt_duckdb_rows_t;
+using pt_duckdb_rows_t = std::vector<std::vector<pt_duckdb_cell_t>>;
 
 /** Run a statement and discard its result.
 @return DB_SUCCESS or a classified DuckDB failure with an owned diagnostic */
@@ -100,9 +100,11 @@ UBIGINT and VARCHAR.
 db_status_t pt_duckdb_exec(duckdb_connection conn, const std::string &sql,
                            pt_duckdb_rows_t &rows);
 
-/** Run a query whose result is exactly one non-NULL integer or boolean.
+/** Run a query whose result is exactly one non-NULL value of a type accepted
+by pt_duckdb_exec(): BOOLEAN, UTINYINT, INTEGER, UINTEGER, BIGINT, UBIGINT or
+VARCHAR. Other integer types, such as HUGEINT, and DECIMAL are unsupported.
 @return DB_SUCCESS, a failure of pt_duckdb_exec(), or DB_CORRUPTION when the
-  result is not one non-NULL value */
+  result is not one non-NULL value of an accepted type */
 db_status_t pt_duckdb_query_integer(duckdb_connection conn,
                                     const std::string &sql, int64_t &value);
 

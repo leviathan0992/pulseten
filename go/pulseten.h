@@ -68,7 +68,7 @@ resulting table schema, including columns absent from the batch. An estimate
 above this limit is rejected with PULSETEN_LIMIT_EXCEEDED. The estimate excludes
 encoded table/schema metadata and WAL framing; the encoded payload can be
 larger. */
-#define PULSETEN_MAX_BATCH_BYTES (8 * 1024 * 1024 - 64 * 1024)
+#define PULSETEN_MAX_BATCH_BYTES (8ULL * 1024 * 1024 - 64 * 1024)
 
 /** Columns of a table, the time column included. */
 #define PULSETEN_MAX_COLUMNS 64
@@ -77,7 +77,7 @@ larger. */
 #define PULSETEN_MAX_NAME_BYTES 128
 
 /** Bytes of a VARCHAR tag or field value. */
-#define PULSETEN_MAX_STRING_BYTES (1024 * 1024)
+#define PULSETEN_MAX_STRING_BYTES (1024ULL * 1024)
 
 /** Times accepted, in microseconds: [1900-01-01, 2200-01-01) UTC. */
 #define PULSETEN_MIN_TIME_US (-2208988800000000LL)
@@ -107,7 +107,9 @@ typedef enum {
   /** SQL error, or a failure with no more specific code. */
   PULSETEN_ERROR = 1,
 
-  /** A write or statement was rejected; nothing changed. */
+  /** A call or the rejected statement was refused before it took effect.
+  Earlier statements of a multi-statement Exec may already have committed; a
+  single Write batch is all or nothing. */
   PULSETEN_INVALID_ARGUMENT = 2,
 
   /** A write gives an existing column another kind or type. */
@@ -172,9 +174,9 @@ typedef struct {
   int m_create_if_missing;
 
   /** Idle wait between background passes, in milliseconds; must be greater
-  than 0. Flush work, expiry and scheduling add to elapsed time; writers
-  waiting for memtable capacity may wake the thread sooner. After a safely
-  rolled-back flush OOM, retries wait a full interval. */
+  than 0. Default: 200. Flush work, expiry and scheduling add to elapsed time;
+  writers waiting for memtable capacity may wake the thread sooner. After a
+  safely rolled-back flush OOM, retries wait a full interval. */
   uint32_t m_flush_interval_ms;
 
   /** Maximum wait, in milliseconds, for each table or namespace lock taken by
@@ -375,6 +377,10 @@ pulseten_status_t pulseten_set_table_options(
 /* ---- Writing --------------------------------------------------------- */
 
 typedef enum {
+  /** Not a column type. Returned for an invalid column index or a NULL
+  result; never appears for a valid column. */
+  PULSETEN_TYPE_INVALID = 0,
+
   /** True or false. */
   PULSETEN_TYPE_BOOLEAN = 1,
 
@@ -751,7 +757,8 @@ const char *pulseten_result_column_name(pulseten_result_t *result,
 /** Get the type of a result column.
 @param[in]  result  result
 @param[in]  col     column, 0 to pulseten_result_column_count() - 1
-@return the type its values are read as; 0 if col is out of range */
+@return the type its values are read as; PULSETEN_TYPE_INVALID if col is out
+  of range or result is NULL */
 pulseten_type_t pulseten_result_column_type(pulseten_result_t *result,
                                             uint32_t col);
 
@@ -904,7 +911,7 @@ typedef struct {
 
 /** Read the counters of a database.
 @param[in]   db     database; if NULL, every counter is 0
-@param[out]  stats  the counters */
+@param[out]  stats  the counters; if NULL, nothing is read or written */
 void pulseten_stats(pulseten_db_t *db, pulseten_stats_t *stats);
 
 /** Read the message of the latest failed background flush, WAL cleanup or

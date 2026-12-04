@@ -413,7 +413,8 @@ struct fuzz_directory_t {
 
   void write_file(uint64_t first, const fuzz_bytes_t &data) const {
     os_file_t fd;
-    REQUIRE(os_file_open(file_path(first).c_str(), OS_FILE_OPEN_OR_CREATE, fd)
+    REQUIRE(os_file_open(file_path(first).c_str(),
+                         os_file_open_mode_t::OS_FILE_OPEN_OR_CREATE, fd)
                 .ok());
     REQUIRE(os_file_truncate(fd, 0).ok());
     REQUIRE(os_file_write(fd, data.data(), data.size(), 0).ok());
@@ -422,7 +423,9 @@ struct fuzz_directory_t {
 
   fuzz_bytes_t read_file(uint64_t first) const {
     os_file_t fd;
-    REQUIRE(os_file_open(file_path(first).c_str(), OS_FILE_OPEN, fd).ok());
+    REQUIRE(os_file_open(file_path(first).c_str(),
+                         os_file_open_mode_t::OS_FILE_OPEN, fd)
+                .ok());
 
     uint64_t size;
     REQUIRE(os_file_size(fd, size).ok());

@@ -378,7 +378,9 @@ static void test_missing_prefix() {
 static void write_file(const std::string &path,
                        const std::vector<unsigned char> &data) {
   os_file_t file;
-  CHECK(os_file_open(path.c_str(), OS_FILE_OPEN_OR_CREATE, file).ok());
+  CHECK(os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN_OR_CREATE,
+                     file)
+            .ok());
   CHECK(os_file_truncate(file, 0).ok());
 
   if (!data.empty()) {
@@ -397,7 +399,8 @@ static std::vector<unsigned char> read_file(const std::string &path) {
   os_file_t file;
   uint64_t size = 0;
 
-  CHECK(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+  CHECK(
+      os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file).ok());
   CHECK(os_file_size(file, size).ok());
 
   data.resize(size);

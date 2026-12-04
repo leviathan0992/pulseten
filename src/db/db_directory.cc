@@ -641,12 +641,12 @@ db_status_t db_directory::remove_database() {
     return (err);
   }
 
-  const auto storage = std::find_if(
+  const auto storage_entry = std::find_if(
       entries.begin(), entries.end(),
       [](const entry_t &entry) { return (entry.m_name == STORAGE_FILE_NAME); });
 
-  if (storage != entries.end()) {
-    if (const db_status_t err = remove_entry(m_directory, *storage);
+  if (storage_entry != entries.end()) {
+    if (const db_status_t err = remove_entry(m_directory, *storage_entry);
         !err.ok()) {
       return (incomplete(err));
     }

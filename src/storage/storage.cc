@@ -369,15 +369,16 @@ db_status_t storage::validate_catalog_tables() {
   pt_duckdb_rows_t rows;
   if (const db_status_t err = pt_duckdb_exec(
           m_session.connection(),
-          "SELECT lower(table_name), table_type FROM information_schema.tables "
+          "SELECT table_name, table_type FROM information_schema.tables "
           "WHERE table_catalog = current_database() AND table_schema = 'main'",
           rows);
       !err.ok()) {
     return (err);
   }
 
-  for (const std::vector<pt_duckdb_cell_t> &row : rows) {
-    const std::string &name = row[0].m_string;
+  for (std::vector<pt_duckdb_cell_t> &row : rows) {
+    std::string &name = row[0].m_string;
+    ut_ascii_lower(name);
     const bool known = internal.erase(name) != 0;
 
     if (known) {
@@ -411,16 +412,22 @@ db_status_t storage::read_sql_tables(std::set<std::string> &names) {
   pt_duckdb_rows_t rows;
   if (const db_status_t err = pt_duckdb_exec(
           m_session.connection(),
-          "SELECT lower(table_name) FROM information_schema.tables "
-          "WHERE table_catalog = current_database() AND table_schema = 'main' "
-          "AND left(lower(table_name), 4) <> '_pt_'",
+          "SELECT table_name FROM information_schema.tables "
+          "WHERE table_catalog = current_database() AND table_schema = 'main'",
           rows);
       !err.ok()) {
     return (err);
   }
 
-  for (const std::vector<pt_duckdb_cell_t> &row : rows) {
-    names.insert(row[0].m_string);
+  for (std::vector<pt_duckdb_cell_t> &row : rows) {
+    std::string &name = row[0].m_string;
+    ut_ascii_lower(name);
+    if (name.compare(0, strlen(SCHEMA_RESERVED_PREFIX),
+                     SCHEMA_RESERVED_PREFIX) == 0) {
+      continue;
+    }
+
+    names.insert(name);
   }
 
   return (DB_SUCCESS);
@@ -440,7 +447,8 @@ db_status_t storage::sql_table_exists(const std::string &name, bool &exists) {
       conn,
       "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
       "WHERE table_catalog = current_database() AND table_schema = 'main' "
-      "AND lower(table_name) = " +
+      "AND translate(table_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
+      "'abcdefghijklmnopqrstuvwxyz') = " +
           pt_duckdb_literal(name) + ")",
       found);
 
@@ -660,11 +668,9 @@ db_status_t storage::open_database(const char *path, duckdb_config &config,
   }
 
   /* Open the existing database file or create a new one with these settings. */
-  constexpr auto pt_duckdb_open_extended = duckdb_open_ext;
   char *error = nullptr;
 
-  const duckdb_state result =
-      pt_duckdb_open_extended(path, &m_duckdb, config, &error);
+  const duckdb_state result = duckdb_open_ext(path, &m_duckdb, config, &error);
 
   /* Preserve the diagnostic before releasing DuckDB's error text. */
   const db_status_t err = result == DuckDBSuccess ? db_status_t(DB_SUCCESS)
@@ -1639,14 +1645,14 @@ void storage_chunk::add_row(const batch_t *batch, uint32_t r) {
       case data_type_t::VARCHAR: {
         const uint32_t start = col.m_string_offsets[r];
         const uint32_t len = col.m_string_offsets[r + 1] - start;
+        ut_ad(start <= col.m_string_data.size() &&
+              len <= col.m_string_data.size() - start);
 
         duckdb_vector_assign_string_element_len(
             m_vectors[k], i, col.m_string_data.data() + start, len);
 
         break;
       }
-      default:
-        ut_error;
     }
   }
 
@@ -1675,9 +1681,20 @@ bool storage_chunk::append_to(duckdb_appender app) {
 /** Copy an appender failure before releasing the handle.
 @return the classified DuckDB failure */
 static db_status_t storage_appender_error(duckdb_appender app) {
-  const char *message = app != nullptr ? duckdb_appender_error(app) : nullptr;
+  UT_DEBUG_SYNC("storage.appender.error");
+  if (app == nullptr) {
+    return (pt_duckdb_error(nullptr));
+  }
 
-  return (pt_duckdb_error(message));
+  duckdb_error_data error = duckdb_appender_error_data(app);
+  const db_status_t status =
+      duckdb_error_data_has_error(error)
+          ? pt_duckdb_error(duckdb_error_data_error_type(error),
+                            duckdb_error_data_message(error))
+          : pt_duckdb_error(nullptr);
+  duckdb_destroy_error_data(&error);
+
+  return (status);
 }
 
 /** Append all slices, then check flush and close; the caller destroys app. */
@@ -1704,6 +1721,7 @@ static db_status_t storage_append_slices(
 
   /* Appended data is buffered; flushing it checks the rows and hands them
   to the transaction. Its result must be checked like any other. */
+  UT_DEBUG_SYNC("storage.appender.before_flush");
   if (duckdb_appender_flush(app) != DuckDBSuccess) {
     return (storage_appender_error(app));
   }
@@ -1911,8 +1929,13 @@ db_status_t storage::recover(const char *dir,
                              const runtime_options_t &options) {
   m_options = options;
 
-  /* Restore column identities needed to interpret WAL batches. */
+  /* The memtable is created at F; replay appends to it. */
   if (const db_status_t err = init_memtable(); !err.ok()) {
+    return (err);
+  }
+
+  /* Replay resolves stored column ids against the table directory. */
+  if (const db_status_t err = restore_table_directory(); !err.ok()) {
     return (err);
   }
 
@@ -1934,7 +1957,7 @@ db_status_t storage::replay(void *ctx, batch_seq_t seq,
 
   db_table *table = nullptr;
   if (const db_status_t err =
-          st.find_or_create_table(plan.m_batch.m_table_name, table);
+          st.install_table_slot(plan.m_batch.m_table_name, table);
       !err.ok()) {
     return (err);
   }
@@ -1952,24 +1975,26 @@ db_status_t storage::replay(void *ctx, batch_seq_t seq,
   return (DB_SUCCESS);
 }
 
-/** Create the memtable at F and restore table schemas for replay. */
+/** Create the memtable at F; replay and directory restoration build on it. */
 db_status_t storage::init_memtable() {
-  if (const db_status_t err =
-          memtable::create(m_catalog.m_flushed_seq,
-                           m_options.m_memtable_limit_bytes, &m_memtable);
-      !err.ok()) {
-    return (err);
-  }
+  return (memtable::create(m_catalog.m_flushed_seq,
+                           m_options.m_memtable_limit_bytes, &m_memtable));
+}
 
-  /* Seed the table directory from storage before it is exposed to callers. */
+/** Rebuild the runtime table directory from the stored catalog.
+REQUIRES: the memtable exists at F.
+Must run before open_wal(): replay resolves stored column ids and schema
+versions against these entries. */
+db_status_t storage::restore_table_directory() {
   for (const auto &[name, table] : m_catalog.m_time_series_tables) {
-    const db_status_t err = table.initialized() ? restore_schema(table.m_schema)
-                                                : restore_declared(name);
+    db_table *target = nullptr;
+    const db_status_t err = table.initialized()
+                                ? restore_schema(table.m_schema, target)
+                                : restore_declared(name, target);
     if (!err.ok()) {
       return (err);
     }
 
-    db_table *target = find_table_slot(name);
     target->m_partition_duration_hours = table.m_partition_duration_hours;
     target->m_retention_hours = table.m_retention_hours;
   }
@@ -1980,6 +2005,8 @@ db_status_t storage::init_memtable() {
 /** Recover the WAL after the stored boundary and verify sequence continuity. */
 db_status_t storage::open_wal(const char *dir) {
   ut_a(dir != nullptr);
+  /* Replay must verify the identity that the catalog rejected when zero. */
+  ut_a(m_catalog.m_wal_id != 0);
 
   m_wal = ut_new<wal>(m_options.m_wal_file_size_bytes);
   if (m_wal == nullptr) {
@@ -2009,18 +2036,19 @@ db_status_t storage::open_wal(const char *dir) {
 
 /* ========================= Table directory ========================= */
 
-/** Find under a shared cache lock, or insert after an exclusive recheck. */
-db_status_t storage::find_or_create_table(const std::string &name,
-                                          db_table *&out,
-                                          db_table_lock_guard *guard) {
-  ut_ad(guard == nullptr ||
-        (guard->m_table == nullptr && guard->m_storage == nullptr));
+/** Claim a slot under the cache lock; a provisional slot lives on the claim. */
+db_status_t storage::acquire_table_slot(const std::string &name, db_table *&out,
+                                        db_table_lock_guard &guard) {
+  ut_ad(guard.m_table == nullptr && guard.m_storage == nullptr);
+
   out = find_table_slot(name);
   if (out != nullptr) {
+    /* Stable slots need no claim; provisional slots use the slow path. */
     return (DB_SUCCESS);
   }
 
   std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+
   auto it = m_tables.find(name);
   if (it == m_tables.end()) {
     std::unique_ptr<db_table> table(ut_new<db_table>());
@@ -2029,23 +2057,34 @@ db_status_t storage::find_or_create_table(const std::string &name,
     }
 
     it = m_tables.emplace(name, std::move(table)).first;
-    if (guard != nullptr) {
-      it->second->m_slot_claim_count = 1;
-    }
-  } else if (it->second->m_slot_claim_count != 0) {
-    if (guard == nullptr) {
-      /* A raw caller needs a slot that stays alive until close. */
-      it->second->m_slot_claim_count = 0;
-    } else {
-      ++it->second->m_slot_claim_count;
-    }
   }
 
-  if (it->second->m_slot_claim_count != 0) {
-    guard->m_storage = this;
-    guard->m_slot_name = &it->first;
+  ++it->second->m_slot_claim_count;
+  guard.m_storage = this;
+  guard.m_slot_name = &it->first;
+  out = it->second.get();
+
+  return (DB_SUCCESS);
+}
+
+/** Install a slot without a lifetime claim, for recovery or test setup. */
+db_status_t storage::install_table_slot(const std::string &name,
+                                        db_table *&out) {
+  out = nullptr;
+  std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+
+  auto it = m_tables.find(name);
+  if (it == m_tables.end()) {
+    std::unique_ptr<db_table> table(ut_new<db_table>());
+    if (table == nullptr) {
+      return (DB_OUT_OF_MEMORY);
+    }
+
+    it = m_tables.emplace(name, std::move(table)).first;
   }
 
+  /* Installation must not adopt a provisional slot held by a guard. */
+  ut_a(it->second->m_slot_claim_count == 0);
   out = it->second.get();
 
   return (DB_SUCCESS);
@@ -2054,31 +2093,43 @@ db_status_t storage::find_or_create_table(const std::string &name,
 /** Read an entry while protecting the cache structure, not its contents. */
 db_table *storage::find_table_slot(const std::string &name) const {
   std::shared_lock<ut_shared_mutex_t> lock(m_tables_mutex);
+
   const auto it = m_tables.find(name);
 
   if (it == m_tables.end()) {
     return (nullptr);
   }
 
-  /* Published names and dropped incarnations cannot be reclaimed. */
   db_table *table = it->second.get();
 
-  return (table->m_slot_claim_count == 0 || table->exists() ||
-                  table->generation() != 0
-              ? table
-              : nullptr);
+  /* A slot with no claim is installed and stable. A published or dropped
+  incarnation must outlive its claims; only a claimed, never-published slot
+  takes the slow path that adds another claim. */
+  if (table->m_slot_claim_count == 0 || table->exists() ||
+      table->generation() != 0) {
+    return (table);
+  }
+
+  return (nullptr);
 }
 
-/** Drop one guard's claim; the last guard of a never-published slot erases
-it. */
+/** Release one claim; the last release reclaims a never-published slot. */
 void storage::release_table_slot(const std::string &name) {
   std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
   const auto it = m_tables.find(name);
   ut_a(it != m_tables.end());
 
   db_table &table = *it->second;
-  if (table.m_slot_claim_count != 0 && --table.m_slot_claim_count == 0 &&
-      !table.exists() && table.generation() == 0) {
+
+  /* Only a guard that took a claim on the slow path releases here. */
+  ut_a(table.m_slot_claim_count != 0);
+
+  if (--table.m_slot_claim_count != 0) {
+    return;
+  }
+
+  /* A declared, published or dropped incarnation outlives its last claim. */
+  if (!table.exists() && table.generation() == 0) {
     m_tables.erase(it);
   }
 
@@ -2104,19 +2155,22 @@ void storage::collect_tables(std::vector<db_table_info_t> &tables) const {
   return;
 }
 
-/** Reserve a persisted name without inventing a schema. */
-db_status_t storage::restore_declared(const std::string &name) {
-  db_table *table = nullptr;
-  if (const db_status_t err = find_or_create_table(name, table); !err.ok()) {
+/** Reserve a persisted name without inventing a schema.
+@param[out] out  permanent slot reserved for the name
+@return DB_SUCCESS, DB_CORRUPTION for an existing schema, or an allocation
+  error */
+db_status_t storage::restore_declared(const std::string &name, db_table *&out) {
+  out = nullptr;
+  if (const db_status_t err = install_table_slot(name, out); !err.ok()) {
     return (err);
   }
 
   std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
-  if (table->exists()) {
+  if (out->exists()) {
     return (DB_CORRUPTION);
   }
 
-  table->m_declared.store(true);
+  out->m_declared.store(true);
 
   return (DB_SUCCESS);
 }
@@ -2134,16 +2188,18 @@ void storage::collect_table_names(std::set<std::string> &names) const {
   return;
 }
 
-/** Install a recovered schema in an empty table entry. */
-db_status_t storage::restore_schema(const schema_t &schema) {
-  db_table *table = nullptr;
-  if (const db_status_t err = find_or_create_table(schema.m_name, table);
+/** Install a recovered schema in an empty table entry.
+@param[out] out  permanent slot holding the schema
+@return DB_SUCCESS, DB_CORRUPTION for duplicates, or DB_OUT_OF_MEMORY */
+db_status_t storage::restore_schema(const schema_t &schema, db_table *&out) {
+  out = nullptr;
+  if (const db_status_t err = install_table_slot(schema.m_name, out);
       !err.ok()) {
     return (err);
   }
 
   std::unique_lock<ut_shared_mutex_t> lock(m_tables_mutex);
-  if (table->schema() != nullptr) {
+  if (out->schema() != nullptr) {
     return (DB_CORRUPTION);
   }
 
@@ -2152,8 +2208,8 @@ db_status_t storage::restore_schema(const schema_t &schema) {
     return (DB_OUT_OF_MEMORY);
   }
 
-  table->register_schema(schema_ref_t(copy));
-  table->publish_latest_schema();
+  out->register_schema(schema_ref_t(copy));
+  out->publish_latest_schema();
 
   return (DB_SUCCESS);
 }
@@ -2197,7 +2253,7 @@ db_status_t storage::lock_table(const std::string &name,
                                 const query_cancel *cancel,
                                 uint32_t timeout_ms) {
   db_table *table = nullptr;
-  if (const db_status_t err = find_or_create_table(name, table, &lock);
+  if (const db_status_t err = acquire_table_slot(name, table, lock);
       !err.ok()) {
     return (err);
   }
@@ -2557,7 +2613,7 @@ void storage::publish_write_group(size_t count, batch_seq_t last_seq) {
                                                 std::defer_lock);
   for (size_t i = 0; i < count; ++i) {
     const write_context &w = *m_writes[i];
-    if (w.m_plan.m_new_columns.empty()) {
+    if (UT_LIKELY(w.m_plan.m_new_columns.empty())) {
       continue;
     }
 
@@ -2789,7 +2845,7 @@ void storage::stop_flusher() {
 
   {
     std::unique_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
-    m_flusher_stop = true;
+    m_flusher_stop_requested = true;
     m_flusher_event.set();
   }
 
@@ -2971,7 +3027,7 @@ bool storage::flusher_wait(bool backoff) {
     m_flusher_event.reset();
 
     std::shared_lock<ut_shared_mutex_t> lock(m_snapshot_mutex);
-    if (m_flusher_stop) {
+    if (m_flusher_stop_requested) {
       return (false);
     }
 

@@ -5,11 +5,13 @@
 # Editors and OS.
 .DS_Store
 .vscode/
+.qoder/
 .idea/
-compile_commands.json
 .nvimlog
 
-/docs/CODING.md
+# Files
+docs/CODING.md
+compile_commands.json
 
 # Local tools kept out of the repository.
 /bench/

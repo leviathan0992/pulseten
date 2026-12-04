@@ -54,7 +54,8 @@ static void seed_directory(const std::string &path, int64_t id = 1) {
 static void directory_fixture_file(const std::string &path,
                                    const std::string &text = "owned") {
   os_file_t file = OS_FILE_CLOSED;
-  CHECK(os_file_open(path.c_str(), OS_FILE_CREATE, file).ok());
+  CHECK(os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_CREATE, file)
+            .ok());
   CHECK(os_file_write(file, text.data(), text.size(), 0).ok());
   CHECK(os_file_close(file).ok());
 }
@@ -433,7 +434,8 @@ static void test_unmarked_nonempty_directory() {
     }
 
     os_file_t file = OS_FILE_CLOSED;
-    REQUIRE(os_file_open(notes.c_str(), OS_FILE_OPEN, file).ok());
+    REQUIRE(os_file_open(notes.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+                .ok());
 
     char content[8];
     CHECK(os_file_read(file, content, sizeof(content), 0).ok());
@@ -474,7 +476,9 @@ static void test_wal_requires_storage() {
 
     if (damage == 1) {
       os_file_t file = OS_FILE_CLOSED;
-      REQUIRE(os_file_open(storage.c_str(), OS_FILE_OPEN, file).ok());
+      REQUIRE(
+          os_file_open(storage.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+              .ok());
       CHECK(os_file_truncate(file, 0).ok());
       CHECK(os_file_close(file).ok());
     } else {

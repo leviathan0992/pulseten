@@ -6,6 +6,7 @@
 
 <p>
 <a href="https://github.com/leviathan0992/pulseten/actions/workflows/ci.yml"><img src="https://github.com/leviathan0992/pulseten/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/leviathan0992/pulseten/tags"><img src="https://img.shields.io/github/v/tag/leviathan0992/pulseten?filter=v*&sort=semver&include_prereleases&label=version" alt="Version"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
 
@@ -19,9 +20,12 @@
 
 ## 简介
 
-PulseTen 是一个基于 [DuckDB](https://duckdb.org) 的嵌入式时序数据库。时序数据通过原生时序 API 写入，SQL 表通过 SQL 读写。与 SQLite 一样，它运行在应用进程内，无需额外部署服务。
+PulseTen 是一个基于 [DuckDB](https://duckdb.org) 的嵌入式时序数据库。时序数据通过原生 API 写入，SQL 表通过 SQL 读写。与 SQLite 一样，它运行在应用进程内，无需额外部署服务。
 
-## 亮点
+> [!NOTE]
+> PulseTen 的首个正式版本是 0.1.0。在此之前，每个 0.1.0-rc.N 候选版本都可能改变 API 或磁盘格式，每一处这样的变化都会写在 [CHANGELOG](CHANGELOG.md) 中。
+
+## 特性
 
 - **时序表与 SQL 表，同一个数据库**：指标通过原生 API 写入时序表；主机、设备等维度数据存放在支持 ACID 事务的 SQL 表中。一条 SQL 即可关联两者，无需搬运数据。
 - **写入快**：一次写入只需将一批数据追加到预写日志和列式 memtable，再由后台线程批量落盘到 DuckDB。
@@ -29,7 +33,7 @@ PulseTen 是一个基于 [DuckDB](https://duckdb.org) 的嵌入式时序数据�
 - **时间分区**：时序数据按小时对齐分区。查询自动裁剪时间范围之外的分区，过期分区按保留期整块删除。
 - **紧凑存储**：落盘数据采用 DuckDB 的列式存储，每列按数据特征选用 RLE、位压缩、字典/FSST，以及针对浮点数的 ALP 等轻量编码。
 - **崩溃恢复**：时序写入通过组提交记入预写日志（WAL），打开数据库时重放，进程崩溃不丢数据。默认情况下，断电可能丢失最近的写入；开启 WAL 同步后，每次写入在返回前完成持久化。
-- **可嵌入**：一个头文件，一个自包含的静态库，并提供原生 Go 绑定。
+- **可嵌入，支持 C、C++ 和 Go**：一个头文件，一个自包含的静态库，并提供原生 Go 绑定。
 
 ## 架构
 
@@ -56,7 +60,7 @@ flowchart LR
   style duckdb fill:none,stroke:#8b949e,stroke-dasharray:4 3,color:#8b949e
 ```
 
-时序写入先追加到预写日志，再缓存在列式 memtable 中，由后台线程通过 DuckDB 的 Appender 批量落盘到按小时对齐的分区。SQL 表即原生 DuckDB 表。每条查询都在 DuckDB 中执行，读取分区、SQL 表和 memtable 的同一个一致性快照。
+时序写入进入 WAL 和 memtable，由后台线程落盘到按小时对齐的 DuckDB 分区。SQL 表即原生 DuckDB 表。每条查询把分区、SQL 表和 memtable 作为同一个快照读取。
 
 ## 性能
 
@@ -149,14 +153,21 @@ return rows.Err()
 go get github.com/leviathan0992/pulseten/go
 ```
 
-Go 包使用预编译好的 PulseTen 和 DuckDB 静态库，不会编译它们。需要 Go 1.22+，以及用于链接的 C/C++ 编译器，例如 Linux 上的 `g++`，macOS 上的 Xcode 命令行工具。
+在下表列出的平台上，Go 包使用预编译好的 PulseTen 和 DuckDB 静态库，不会编译它们。需要 Go 1.22+，以及用于链接的 C/C++ 编译器，例如 Linux 上的 `g++`，macOS 上的 Xcode 命令行工具。
 
 | 平台 | 编译命令 |
 | --- | --- |
 | macOS 12+，Apple 芯片 | `go build` |
 | Linux x86-64 或 ARM64，glibc | `go build` |
 | Linux x86-64 或 ARM64，musl（如 Alpine） | `go build -tags pulseten_use_musl` |
-| 其他平台 | [从源码构建](#从源码构建) |
+| 其他平台 | [从源码构建](#从源码构建)后 `go build` |
+
+在其他平台上，Go 包通过 pkg-config 链接从源码构建的 PulseTen。先构建并安装，再让 pkg-config 找到它：
+
+```bash
+export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
+go build
+```
 
 ### C 和 C++
 
@@ -180,7 +191,7 @@ cmake --install build --prefix /opt/pulseten
 
 安装后得到 `pulseten.h` 和 `libpulseten.a`（包含 DuckDB 的静态库），以及 CMake 包（`PulseTen::pulseten`）和 pkg-config 文件（`pulseten.pc`）。
 
-如需让 Go 使用这个库，而不是预编译库，用标签 `pulseten_use_pkgconfig` 编译。没有预编译库的平台默认就采用这种方式。
+在有预编译库的平台上，Go 默认使用预编译库。如需改用自己构建的库，例如修改过的或调试版本，用标签 `pulseten_use_pkgconfig` 编译：
 
 ```bash
 export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
@@ -189,13 +200,11 @@ go build -tags pulseten_use_pkgconfig
 
 ## 文档
 
+- [docs/guide.zh-CN.md](docs/guide.zh-CN.md)：使用指南，涵盖数据模型、写入、查询、SQL 表、保留期、持久性和运维。
 - [include/pulseten.h](include/pulseten.h)：完整的 C API 参考，涵盖持久性、恢复、锁和内存限制。
 - [go/](go)：Go 包，在该目录下用 `go doc -all` 查看完整接口。
 - [docs/benchmark.md](docs/benchmark.md)：测试方法和完整结果。
-
-## 项目状态
-
-PulseTen 目前处于 0.x 阶段。在 1.0 之前，次版本升级可能改变 API 或磁盘格式，每一处这样的变化都会写在发版说明中。
+- [CHANGELOG.md](CHANGELOG.md)：每个版本的变更。
 
 ## 许可证
 

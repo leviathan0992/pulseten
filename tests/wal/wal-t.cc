@@ -70,7 +70,8 @@ static bool file_exists(const std::string &path) {
 static bool read_file(const std::string &path,
                       std::vector<unsigned char> &data) {
   os_file_t file;
-  if (!os_file_open(path.c_str(), OS_FILE_OPEN, file).ok()) {
+  if (!os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+           .ok()) {
     return (false);
   }
 

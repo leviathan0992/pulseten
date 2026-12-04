@@ -238,43 +238,30 @@ const char *pulseten_status_name(pulseten_status_t status) {
   switch (status) {
     case PULSETEN_OK:
       return ("OK");
-
     case PULSETEN_ERROR:
       return ("ERROR");
-
     case PULSETEN_INVALID_ARGUMENT:
       return ("INVALID_ARGUMENT");
-
     case PULSETEN_SCHEMA_CONFLICT:
       return ("SCHEMA_CONFLICT");
-
     case PULSETEN_LIMIT_EXCEEDED:
       return ("LIMIT_EXCEEDED");
-
     case PULSETEN_OUT_OF_MEMORY:
       return ("OUT_OF_MEMORY");
-
     case PULSETEN_IO_ERROR:
       return ("IO_ERROR");
-
     case PULSETEN_CORRUPTION:
       return ("CORRUPTION");
-
     case PULSETEN_LOCKED:
       return ("LOCKED");
-
     case PULSETEN_FENCED:
       return ("FENCED");
-
     case PULSETEN_OUTCOME_UNKNOWN:
       return ("OUTCOME_UNKNOWN");
-
     case PULSETEN_INTERRUPTED:
       return ("INTERRUPTED");
-
     case PULSETEN_TABLE_NOT_INITIALIZED:
       return ("TABLE_NOT_INITIALIZED");
-
     case PULSETEN_LOCK_TIMEOUT:
       return ("LOCK_TIMEOUT");
   }
@@ -498,6 +485,9 @@ static db_status_t api_convert_field(const pulseten_field_t &src,
     case PULSETEN_TYPE_TIMESTAMP:
       /* A point supplies its timestamp separately from its fields. */
       break;
+    case PULSETEN_TYPE_INVALID:
+      /* Not a column type; no field may declare it. */
+      break;
   }
 
   return (db_status_t(DB_INVALID_ARGUMENT,
@@ -547,6 +537,16 @@ static db_status_t api_validate_points(const pulseten_point_t *points,
         1 + static_cast<uint64_t>(in.m_tag_count) + in.m_field_count;
 
     min_bytes += INGEST_ESTIMATED_VALUE_BYTES * n_values;
+
+    for (uint32_t t = 0; t < in.m_tag_count; ++t) {
+      /* Tag values add string bytes on top of the fixed per-value estimate. */
+      const size_t len = in.m_tags[t].m_value_length;
+      if (len > INGEST_MAX_STRING_BYTES) {
+        return (db_status_t(DB_LIMIT_EXCEEDED, "tag value is too long"));
+      }
+
+      min_bytes += len;
+    }
 
     for (uint32_t f = 0; f < in.m_field_count; ++f) {
       const pulseten_field_t &field = in.m_fields[f];
@@ -922,6 +922,9 @@ static db_status_t api_convert_param(const pulseten_param_t &src,
 
       return (DB_SUCCESS);
     }
+    case PULSETEN_TYPE_INVALID:
+      /* Not a column type; no parameter may declare it. */
+      break;
   }
 
   return (db_status_t(DB_INVALID_ARGUMENT, "unknown type"));
@@ -1079,7 +1082,7 @@ const char *pulseten_result_column_name(pulseten_result_t *result,
 pulseten_type_t api_query_result::column_type(uint32_t col) const {
   const std::vector<query_column_t> &columns = m_cursor->columns();
   if (col >= columns.size()) {
-    return (static_cast<pulseten_type_t>(0));
+    return (PULSETEN_TYPE_INVALID);
   }
 
   return (static_cast<pulseten_type_t>(columns[col].m_data_type));
@@ -1089,7 +1092,7 @@ pulseten_type_t api_query_result::column_type(uint32_t col) const {
 pulseten_type_t pulseten_result_column_type(pulseten_result_t *result,
                                             uint32_t col) {
   return (result != nullptr ? result->m_result.column_type(col)
-                            : static_cast<pulseten_type_t>(0));
+                            : PULSETEN_TYPE_INVALID);
 }
 
 /** Read the next chunk of rows, replacing the previous one. */
@@ -1297,25 +1300,28 @@ void pulseten_free(void *p) {
 
 /** Copy database counters into their public C representation. */
 void pulseten_stats(pulseten_db_t *database, pulseten_stats_t *stats) {
-  memset(stats, 0, sizeof(*stats));
-
-  if (database == nullptr) {
+  if (stats == nullptr) {
     return;
   }
 
-  db::stats_t db_stats;
-  api_database(database)->stats(db_stats);
+  memset(stats, 0, sizeof(*stats));
 
-  stats->m_flushed_seq = db_stats.m_flushed_seq;
-  stats->m_visible_seq = db_stats.m_visible_seq;
-  stats->m_memtable_bytes = db_stats.m_memtable_bytes;
-  stats->m_wal_file_count = db_stats.m_wal_file_count;
-  stats->m_background_flushes = db_stats.m_background_flushes;
-  stats->m_background_errors = db_stats.m_background_errors;
-  stats->m_throttled_writes = db_stats.m_throttled_writes;
-  stats->m_expired_partitions = db_stats.m_expired_partitions;
-  stats->m_duckdb_memory_limit_bytes = db_stats.m_duckdb_memory_limit_bytes;
-  stats->m_duckdb_threads = db_stats.m_duckdb_threads;
+  if (database != nullptr) {
+    db::stats_t db_stats;
+
+    api_database(database)->stats(db_stats);
+
+    stats->m_flushed_seq = db_stats.m_flushed_seq;
+    stats->m_visible_seq = db_stats.m_visible_seq;
+    stats->m_memtable_bytes = db_stats.m_memtable_bytes;
+    stats->m_wal_file_count = db_stats.m_wal_file_count;
+    stats->m_background_flushes = db_stats.m_background_flushes;
+    stats->m_background_errors = db_stats.m_background_errors;
+    stats->m_throttled_writes = db_stats.m_throttled_writes;
+    stats->m_expired_partitions = db_stats.m_expired_partitions;
+    stats->m_duckdb_memory_limit_bytes = db_stats.m_duckdb_memory_limit_bytes;
+    stats->m_duckdb_threads = db_stats.m_duckdb_threads;
+  }
 
   return;
 }

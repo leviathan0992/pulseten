@@ -67,48 +67,49 @@ const char *ut_strerr(dberr_t err) {
   switch (err) {
     case DB_SUCCESS:
       return ("success");
-
     case DB_ERROR:
       return ("generic error");
-
     case DB_OUT_OF_MEMORY:
       return ("out of memory");
-
     case DB_IO_ERROR:
       return ("I/O error");
-
     case DB_CORRUPTION:
       return ("data corruption");
-
     case DB_INVALID_ARGUMENT:
       return ("invalid argument");
-
     case DB_FENCED:
       return ("stopped after an earlier failure; reopen required");
-
     case DB_LOCKED:
       return ("already open by another handle");
-
     case DB_SCHEMA_CONFLICT:
       return ("schema conflict");
-
     case DB_LIMIT_EXCEEDED:
       return ("limit exceeded");
-
     case DB_OUTCOME_UNKNOWN:
       return ("outcome unknown");
-
     case DB_INTERRUPTED:
       return ("interrupted");
-
     case DB_TABLE_NOT_INITIALIZED:
       return ("table schema is not initialized");
-
     case DB_LOCK_TIMEOUT:
       return ("table lock wait timed out");
   }
 
   return ("unknown error");
+}
+
+/* ========================= String handling ========================== */
+
+/** Fold only bytes in A-Z; every other byte keeps its exact value. */
+void ut_ascii_lower(std::string &text) {
+  for (char &c : text) {
+    const unsigned char byte = static_cast<unsigned char>(c);
+    if (byte >= 'A' && byte <= 'Z') {
+      c = static_cast<char>(byte + ('a' - 'A'));
+    }
+  }
+
+  return;
 }
 
 /* ========================== Byte encoding =========================== */

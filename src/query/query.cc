@@ -314,7 +314,6 @@ bool query_column_reader::init(duckdb_logical_type type, data_type_t &out) {
       out = data_type_t::BOOLEAN;
 
       return (true);
-
     case DUCKDB_TYPE_TINYINT:
     case DUCKDB_TYPE_SMALLINT:
     case DUCKDB_TYPE_INTEGER:
@@ -327,13 +326,11 @@ bool query_column_reader::init(duckdb_logical_type type, data_type_t &out) {
       out = data_type_t::BIGINT;
 
       return (true);
-
     case DUCKDB_TYPE_FLOAT:
     case DUCKDB_TYPE_DOUBLE:
       out = data_type_t::DOUBLE;
 
       return (true);
-
     case DUCKDB_TYPE_DECIMAL: {
       m_decimal_type = duckdb_decimal_internal_type(type);
 
@@ -345,18 +342,15 @@ bool query_column_reader::init(duckdb_logical_type type, data_type_t &out) {
 
       return (true);
     }
-
     case DUCKDB_TYPE_TIMESTAMP:
     case DUCKDB_TYPE_DATE:
       out = data_type_t::TIMESTAMP;
 
       return (true);
-
     case DUCKDB_TYPE_VARCHAR:
       out = data_type_t::VARCHAR;
 
       return (true);
-
     default:
       return (false);
   }
@@ -666,7 +660,8 @@ db_status_t query_cursor::read_chunk(duckdb_data_chunk chunk, idx_t n,
     uint64_t *validity = duckdb_vector_get_validity(v);
 
     for (idx_t r = 0; r < n; ++r) {
-      if (!m_column_readers[c].read(data, validity, r, rows[r][c])) {
+      if (UT_UNLIKELY(
+              !m_column_readers[c].read(data, validity, r, rows[r][c]))) {
         return (db_status_t(DB_INVALID_ARGUMENT,
                             "a value of result column \"" +
                                 m_columns[c].m_name +

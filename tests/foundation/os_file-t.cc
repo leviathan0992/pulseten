@@ -36,7 +36,7 @@ static int sync_calls = 0;
 static int wrong_parent = 0;
 static bool fail_sync = false;
 
-typedef int (*fsync_fn_t)(int);
+using fsync_fn_t = int (*)(int);
 
 /** Count calls made on the expected directory descriptor. */
 static void observe_sync(int fd) {
@@ -202,7 +202,8 @@ static void test_failed_create() {
 
   const std::string path = parent.file("file");
   os_file_t file = OS_FILE_CLOSED;
-  status = os_file_open(path.c_str(), OS_FILE_CREATE, file);
+  status =
+      os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_CREATE, file);
   CHECK(status.ok());
 
   status = os_file_close(file);
@@ -245,7 +246,8 @@ static void test_file_errors_and_outputs() {
 
   test_dir_t dir;
   os_file_t file = 42;
-  status = os_file_open(dir.file("missing").c_str(), OS_FILE_OPEN, file);
+  status = os_file_open(dir.file("missing").c_str(),
+                        os_file_open_mode_t::OS_FILE_OPEN, file);
   CHECK(status.code() == DB_IO_ERROR);
   CHECK(file == OS_FILE_CLOSED);
   CHECK(status.message().find(strerror(ENOENT)) != std::string::npos);
@@ -261,7 +263,8 @@ static void test_file_errors_and_outputs() {
   CHECK(status.code() == DB_IO_ERROR);
   CHECK(status.message() == strerror(EBADF));
 
-  status = os_file_open(dir.file("data").c_str(), OS_FILE_CREATE, file);
+  status = os_file_open(dir.file("data").c_str(),
+                        os_file_open_mode_t::OS_FILE_CREATE, file);
   CHECK(status.ok());
 
   if (file == OS_FILE_CLOSED) {

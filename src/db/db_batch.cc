@@ -41,8 +41,6 @@ void batch_column_t::reset(data_type_t type, uint32_t n_rows) {
     case data_type_t::VARCHAR:
       m_string_offsets.assign(n_rows + 1, 0);
       break;
-    default:
-      ut_error;
   }
 
   return;

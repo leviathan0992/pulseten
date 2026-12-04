@@ -60,7 +60,7 @@ static const char *const model_tables[] = {"t0", "t1", "t2"};
 static const int MODEL_TABLES = 3;
 
 /** Ids of each table. */
-typedef std::set<int64_t> model_ids_t[MODEL_TABLES];
+using model_ids_t = std::set<int64_t>[MODEL_TABLES];
 
 /** A failure point the child may arm, and the code it returns. */
 struct model_fault_t {

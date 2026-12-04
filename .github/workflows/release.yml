@@ -1,6 +1,7 @@
 # Release a version: build the prebuilt Go libraries on each platform, publish
 # them to pulseten-go-libs, make the Go module require them, tag the release,
-# then install it with `go get` on a clean machine.
+# then install it with `go get` on a clean machine and publish a GitHub release
+# with the version's section of CHANGELOG.md.
 #
 # Tags are permanent once the Go module proxy has seen them, so rehearse a
 # release with a pre-release version such as 0.1.0-rc.1 first.
@@ -59,6 +60,17 @@ jobs:
               exit 1
             fi
           done
+
+      # Check the notes before anything is published, not after the tags. A
+      # section runs from "## <version>" to the next "## " heading.
+      - name: Require release notes
+        run: |
+          awk -v heading="## $VERSION" '$0 == heading { found = 1; next }
+            /^## / { if (found) exit } found' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no notes for $VERSION" >&2
+            exit 1
+          fi
 
       # A pre-release has the version its release will have: 0.1.0-rc.1 is
       # built from a header that says 0.1.0.
@@ -256,10 +268,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: source
-
-      - uses: actions/checkout@v4
-        with:
           repository: ${{ env.LIBS_REPO }}
           token: ${{ secrets.GO_LIBS_TOKEN }}
           path: libs
@@ -269,18 +277,55 @@ jobs:
         with:
           path: dist
 
+      # A rerun after a later failure finds every tag and keeps what was
+      # published, if it was built from the same source; only some of them
+      # means an earlier run broke midway. The libraries of a release built
+      # from unchanged source may be identical, so the commit may be empty.
       - name: Commit and tag
         working-directory: libs
         env:
-          RELEASE_SOURCE: ${{ needs.check.outputs.source }}
+          MESSAGE: Release v${{ inputs.version }} from ${{ needs.check.outputs.source }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bash ../source/scripts/publish_go_release.sh libs ../dist
+          found=0
+          total=0
+          for platform in $PLATFORMS; do
+            total=$((total + 1))
+            if git rev-parse -q --verify "refs/tags/$platform/v$VERSION" >/dev/null; then
+              found=$((found + 1))
+            fi
+          done
+          if [ "$found" = "$total" ]; then
+            for platform in $PLATFORMS; do
+              if [ "$(git log -1 --format=%s "refs/tags/$platform/v$VERSION")" != "$MESSAGE" ]; then
+                echo "$platform/v$VERSION was not built from this source" >&2
+                exit 1
+              fi
+            done
+            echo "libraries v$VERSION already published"
+            exit 0
+          fi
+          if [ "$found" != 0 ]; then
+            echo "only $found of $total library tags exist for v$VERSION" >&2
+            exit 1
+          fi
+          for platform in $PLATFORMS; do
+            rm -rf "$platform"
+            cp -R "../dist/$platform" "$platform"
+            cp LICENSE THIRD_PARTY_NOTICES.md "$platform/"
+          done
+          git add -A
+          git commit --allow-empty -m "$MESSAGE"
+          for platform in $PLATFORMS; do
+            git tag "$platform/v$VERSION"
+          done
+          git push --atomic origin HEAD:main \
+            $(for p in $PLATFORMS; do echo "refs/tags/$p/v$VERSION"; done)
 
   publish-go:
     name: Tag the release
-    needs: [check, publish-libs]
+    needs: publish-libs
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -317,13 +362,23 @@ jobs:
           PKG_CONFIG: "false"
         run: go test -race -count=1 ./...
 
+      # A rerun starts from main, which may already have the release commit.
       - name: Commit and tag
-        env:
-          RELEASE_SOURCE: ${{ needs.check.outputs.source }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bash scripts/publish_go_release.sh go
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION already tagged"
+            exit 0
+          fi
+          if ! git diff --quiet -- go/go.mod go/go.sum; then
+            git add go/go.mod go/go.sum
+            git commit -m "go: require prebuilt libraries v$VERSION"
+          fi
+          git tag "v$VERSION"
+          git tag "go/v$VERSION"
+          git push --atomic origin HEAD:main \
+            "refs/tags/v$VERSION" "refs/tags/go/v$VERSION"
 
   verify:
     name: Verify go get on ${{ matrix.container || matrix.os }} (${{ matrix.os }})
@@ -396,3 +451,33 @@ jobs:
               go get "github.com/leviathan0992/pulseten/go@v$VERSION"
               go run -tags pulseten_use_musl .
             '
+
+  # Only a version that installs everywhere gets a release page. A rerun keeps
+  # an existing release.
+  github-release:
+    name: Publish the GitHub release
+    needs: [verify, verify-musl]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION already exists"
+            exit 0
+          fi
+          prerelease=
+          case "$VERSION" in
+            *-*) prerelease=--prerelease ;;
+          esac
+          awk -v heading="## $VERSION" '$0 == heading { found = 1; next }
+            /^## / { if (found) exit } found' CHANGELOG.md > notes.md
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" \
+            --notes-file notes.md $prerelease

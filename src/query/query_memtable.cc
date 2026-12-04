@@ -250,6 +250,8 @@ static void query_memtable_copy_column(const batch_t &b, idx_t col_id,
       case data_type_t::VARCHAR: {
         const uint32_t start = col.m_string_offsets[r];
         const uint32_t len = col.m_string_offsets[r + 1] - start;
+        ut_ad(start <= col.m_string_data.size() &&
+              len <= col.m_string_data.size() - start);
 
         duckdb_vector_assign_string_element_len(
             out, out_row, col.m_string_data.data() + start, len);

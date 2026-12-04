@@ -138,6 +138,14 @@ func TestDropTableLocksAndValidation(t *testing.T) {
 	if err := db.DropTable("m"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Concurrent drops of one table: exactly one succeeds and the others find the
+// table gone. Lock waits are unbounded so a slow drop cannot time others out.
+func TestDropTableConcurrent(t *testing.T) {
+	opts := DefaultOptions()
+	opts.FlushInterval = 24 * time.Hour
+	db, _ := openTestDB(t, &opts)
 	if err := db.CreateTable("m", CreateTableOptions{}); err != nil {
 		t.Fatal(err)
 	}

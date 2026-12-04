@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * ut-t.cc
- *    Tests for the ut module: assertion macros, error codes and statuses,
- *    CRC-32C, and the ownership checks of mutexes and shared mutexes.
+ *    Tests for the ut module: branch hints, assertions, error codes and
+ *    statuses, CRC-32C, and mutex ownership checks.
  *
  * Covers: src/ut/ut.h, src/ut/ut.cc
  *
@@ -15,6 +15,7 @@
 #include "ut.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <set>
@@ -132,6 +133,98 @@ static void test_ut_ad() {
   CHECK(evaluated == 0);
   CHECK(!aborts(ut_ad_false, out));
 #endif /* PT_DEBUG */
+
+  return;
+}
+
+/** Branch hints preserve truth values and always produce bool. */
+static void test_branch_hint_values() {
+  static_assert(std::is_same_v<decltype(UT_LIKELY(2)), bool>);
+  static_assert(std::is_same_v<decltype(UT_UNLIKELY(2)), bool>);
+  static_assert(UT_LIKELY(true));
+  static_assert(!UT_LIKELY(false));
+  static_assert(UT_UNLIKELY(true));
+  static_assert(!UT_UNLIKELY(false));
+  static_assert(!UT_LIKELY(nullptr));
+  static_assert(!UT_UNLIKELY(nullptr));
+
+  const int64_t values[] = {0, 1, -1, 2, INT64_MIN};
+  for (int64_t value : values) {
+    const bool expected = value != 0;
+    CHECK_EQ(UT_LIKELY(value), expected);
+    CHECK_EQ(UT_UNLIKELY(value), expected);
+  }
+
+  CHECK(UT_LIKELY(UINT64_MAX));
+  CHECK(UT_UNLIKELY(UINT64_MAX));
+  CHECK(UT_LIKELY(0.25));
+  CHECK(UT_UNLIKELY(0.25));
+  CHECK(!UT_LIKELY(-0.0));
+  CHECK(!UT_UNLIKELY(-0.0));
+
+  int value = 1;
+  int *pointer = &value;
+  CHECK(UT_LIKELY(pointer));
+  CHECK(UT_UNLIKELY(pointer));
+
+  pointer = nullptr;
+  CHECK(!UT_LIKELY(pointer));
+  CHECK(!UT_UNLIKELY(pointer));
+
+  return;
+}
+
+/** A condition that counts explicit bool conversions and forbids negation. */
+struct branch_condition_t {
+  /** Truth value returned by conversion. */
+  bool m_value{false};
+
+  /** Number of bool conversions performed. */
+  int m_conversions{0};
+
+  /** Convert once per use in a boolean condition. */
+  explicit operator bool() {
+    ++m_conversions;
+
+    return (m_value);
+  }
+
+  /** Branch hints must not depend on overloaded logical negation. */
+  bool operator!() const = delete;
+};
+
+/** Branch hints evaluate and convert once, preserving short-circuiting. */
+static void test_branch_hint_evaluation() {
+  int evaluated = 0;
+  CHECK(!UT_LIKELY(evaluated++));
+  CHECK_EQ(evaluated, 1);
+  CHECK(UT_LIKELY(evaluated++));
+  CHECK_EQ(evaluated, 2);
+
+  evaluated = 0;
+  CHECK(!UT_UNLIKELY(evaluated++));
+  CHECK_EQ(evaluated, 1);
+  CHECK(UT_UNLIKELY(evaluated++));
+  CHECK_EQ(evaluated, 2);
+
+  evaluated = 0;
+  CHECK(!(UT_LIKELY(false) && ++evaluated));
+  CHECK(UT_UNLIKELY(true) || ++evaluated);
+  CHECK(!UT_LIKELY(false && ++evaluated));
+  CHECK(UT_UNLIKELY(true || ++evaluated));
+  CHECK_EQ(evaluated, 0);
+
+  branch_condition_t condition;
+  CHECK(!UT_LIKELY(condition));
+  CHECK_EQ(condition.m_conversions, 1);
+  CHECK(!UT_UNLIKELY(condition));
+  CHECK_EQ(condition.m_conversions, 2);
+
+  condition.m_value = true;
+  CHECK(UT_LIKELY(condition));
+  CHECK_EQ(condition.m_conversions, 3);
+  CHECK(UT_UNLIKELY(condition));
+  CHECK_EQ(condition.m_conversions, 4);
 
   return;
 }
@@ -544,6 +637,8 @@ int main(int argc, char **argv) {
       {"ut_a", test_ut_a},
       {"ut_error", test_ut_error},
       {"ut_ad", test_ut_ad},
+      {"branch_hint_values", test_branch_hint_values},
+      {"branch_hint_evaluation", test_branch_hint_evaluation},
       {"event_wait_releases_mutex", test_event_wait_releases_mutex},
       {"shared_mutex", test_shared_mutex},
 #ifdef PT_DEBUG

@@ -20,9 +20,14 @@
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
+#include <signal.h>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "db.h"
 #include "db_table.h"
@@ -88,14 +93,14 @@ static void test_concurrent_creation() {
         std::this_thread::yield();
       }
 
-      if (!storage_test_access::find_or_create_table(tables, "cpu", results[i])
+      if (!storage_test_access::install_table_slot(tables, "cpu", results[i])
                .ok()) {
         return;
       }
 
       for (size_t n = 0; n < 100; ++n) {
         db_table *table = nullptr;
-        if (!storage_test_access::find_or_create_table(
+        if (!storage_test_access::install_table_slot(
                  tables, "table_" + std::to_string(i * 100 + n), table)
                  .ok()) {
           results[i] = nullptr;
@@ -128,15 +133,14 @@ static void test_concurrent_creation() {
 static void test_shared_lookup() {
   storage tables;
   db_table *original = nullptr;
-  CHECK(
-      storage_test_access::find_or_create_table(tables, "cpu", original).ok());
+  CHECK(storage_test_access::install_table_slot(tables, "cpu", original).ok());
 
   std::atomic<bool> done{false};
   db_table *found = nullptr;
 
   std::unique_lock<ut_rwlock> held(storage_test_access::lock(*original));
   std::thread lookup([&] {
-    done = storage_test_access::find_or_create_table(tables, "cpu", found).ok();
+    done = storage_test_access::install_table_slot(tables, "cpu", found).ok();
   });
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -158,18 +162,18 @@ static void test_shared_lookup() {
 static void test_slot_lifetime() {
   storage tables;
   db_table *first = nullptr;
-  CHECK(storage_test_access::find_or_create_table(tables, "first", first).ok());
+  CHECK(storage_test_access::install_table_slot(tables, "first", first).ok());
   CHECK(first->schema() == nullptr);
 
   for (size_t i = 0; i < 1000; ++i) {
     db_table *other = nullptr;
-    CHECK(storage_test_access::find_or_create_table(
+    CHECK(storage_test_access::install_table_slot(
               tables, "slot_" + std::to_string(i), other)
               .ok());
   }
 
   db_table *again = nullptr;
-  CHECK(storage_test_access::find_or_create_table(tables, "first", again).ok());
+  CHECK(storage_test_access::install_table_slot(tables, "first", again).ok());
   CHECK(again == first);
 
   schema_t schema;
@@ -183,6 +187,136 @@ static void test_slot_lifetime() {
   CHECK(storage_test_access::restore_schema(tables, schema).ok());
   CHECK(tables.find_table("first")->schema()->m_name == "first");
   CHECK(storage_test_access::table_slot_count(tables) == 1001);
+
+  return;
+}
+
+/** Multiple claims retain a provisional slot until the last guard exits. */
+static void test_slot_claim_recycles() {
+  storage tables;
+
+  {
+    db_table_lock_guard first;
+    db_table *table = nullptr;
+    REQUIRE(storage_test_access::acquire_table_slot(tables, "cpu", table, first)
+                .ok());
+    CHECK(storage_test_access::table_slot_claim_count(tables, *table) == 1);
+    CHECK(tables.find_table("cpu") == nullptr);
+    CHECK(storage_test_access::table_slot_count(tables) == 1);
+
+    db_table_lock_guard second;
+    db_table *joined = nullptr;
+    REQUIRE(
+        storage_test_access::acquire_table_slot(tables, "cpu", joined, second)
+            .ok());
+    CHECK(joined == table);
+    CHECK(storage_test_access::table_slot_claim_count(tables, *joined) == 2);
+
+    first.release();
+    first.release();
+    REQUIRE(storage_test_access::table_slot_count(tables) == 1);
+    CHECK(storage_test_access::table_slot_claim_count(tables, *joined) == 1);
+    CHECK(tables.find_table("cpu") == nullptr);
+  }
+
+  CHECK(storage_test_access::table_slot_count(tables) == 0);
+
+  /* Once the last claim is gone, the name can be installed and retained. */
+  db_table *installed = nullptr;
+  REQUIRE(
+      storage_test_access::install_table_slot(tables, "cpu", installed).ok());
+  CHECK(tables.find_table("cpu") == installed);
+  CHECK(storage_test_access::table_slot_claim_count(tables, *installed) == 0);
+  CHECK(storage_test_access::table_slot_count(tables) == 1);
+
+  return;
+}
+
+/** Recovered declarations need no acquisition claim and survive guard exit. */
+static void test_declared_slot_without_claim() {
+  storage tables;
+  REQUIRE(storage_test_access::restore_declared(tables, "cpu").ok());
+
+  const db_table *declared = tables.find_table("cpu");
+  REQUIRE(declared != nullptr);
+  CHECK(storage_test_access::table_slot_claim_count(tables, *declared) == 0);
+
+  {
+    db_table_lock_guard guard;
+    db_table *found = nullptr;
+    REQUIRE(storage_test_access::acquire_table_slot(tables, "cpu", found, guard)
+                .ok());
+    CHECK(found == declared);
+    CHECK(storage_test_access::table_slot_claim_count(tables, *found) == 0);
+  }
+
+  CHECK(tables.find_table("cpu") == declared);
+  CHECK(storage_test_access::table_slot_count(tables) == 1);
+
+  return;
+}
+
+/** Empty installed slots remain stable and unclaimed across locks and reuse. */
+static void test_installed_slot_without_claim() {
+  storage tables;
+  db_table *installed = nullptr;
+  REQUIRE(
+      storage_test_access::install_table_slot(tables, "cpu", installed).ok());
+  CHECK(!installed->exists());
+  CHECK(installed->generation() == 0);
+  CHECK(storage_test_access::table_slot_claim_count(tables, *installed) == 0);
+
+  for (size_t i = 0; i < 3; ++i) {
+    {
+      db_table_lock_guard guard;
+      db_table *found = nullptr;
+      REQUIRE(
+          storage_test_access::acquire_table_slot(tables, "cpu", found, guard)
+              .ok());
+      CHECK(found == installed);
+      CHECK(storage_test_access::table_slot_claim_count(tables, *found) == 0);
+      REQUIRE(
+          guard.acquire(&tables, *found, db_table_lock_mode_t::SHARED).ok());
+      guard.release();
+      REQUIRE(storage_test_access::table_slot_count(tables) == 1);
+      REQUIRE(
+          guard.acquire(&tables, *found, db_table_lock_mode_t::EXCLUSIVE).ok());
+    }
+
+    REQUIRE(tables.find_table("cpu") == installed);
+    CHECK(storage_test_access::table_slot_count(tables) == 1);
+    CHECK(storage_test_access::table_slot_claim_count(tables, *installed) == 0);
+
+    db_table *again = nullptr;
+    REQUIRE(storage_test_access::install_table_slot(tables, "cpu", again).ok());
+    CHECK(again == installed);
+  }
+
+  return;
+}
+
+/** Installing an actively claimed slot must abort, including release builds. */
+static void test_install_requires_unclaimed_slot() {
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    alarm(5);
+    storage tables;
+    db_table_lock_guard guard;
+    db_table *table = nullptr;
+    if (!storage_test_access::acquire_table_slot(tables, "cpu", table, guard)
+             .ok()) {
+      _exit(1);
+    }
+
+    static_cast<void>(
+        storage_test_access::install_table_slot(tables, "cpu", table));
+    _exit(0);
+  }
+
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 
   return;
 }
@@ -203,7 +337,7 @@ static void test_schema_versions() {
 
   ingest_plan_t replay_first = plan;
   db_table *table = nullptr;
-  REQUIRE(storage_test_access::find_or_create_table(tables, "m", table).ok());
+  REQUIRE(storage_test_access::install_table_slot(tables, "m", table).ok());
   CHECK(storage_test_access::restore_write(tables, *table, mt, 1, plan,
                                            partition_hours)
             .ok());
@@ -246,7 +380,7 @@ static void test_schema_versions() {
   CHECK(memtable::create(0, 0, &mt).ok());
   db_table *restored = nullptr;
   REQUIRE(
-      storage_test_access::find_or_create_table(recovered, "m", restored).ok());
+      storage_test_access::install_table_slot(recovered, "m", restored).ok());
   CHECK(storage_test_access::restore_write(recovered, *restored, mt, 1,
                                            replay_first, partition_hours)
             .ok());
@@ -484,7 +618,7 @@ static void test_creation_lock() {
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
 
   db_table *table = nullptr;
-  CHECK(storage_test_access::find_or_create_table(
+  CHECK(storage_test_access::install_table_slot(
             db_test_access::storage_handle(*database), "created", table)
             .ok());
 
@@ -1458,7 +1592,7 @@ static void test_create_validation() {
       uint32_t{1});
 
   db_table *slot = nullptr;
-  CHECK(storage_test_access::find_or_create_table(
+  CHECK(storage_test_access::install_table_slot(
             db_test_access::storage_handle(*database), "wait", slot)
             .ok());
 
@@ -1559,7 +1693,7 @@ static void test_create_waits_for_storage() {
 
   db_table *pending_slot = nullptr;
   REQUIRE(
-      storage_test_access::find_or_create_table(
+      storage_test_access::install_table_slot(
           db_test_access::storage_handle(*database), "pending", pending_slot)
           .ok());
   std::thread creator([&] {
@@ -2608,6 +2742,10 @@ int main(int argc, char **argv) {
       {"concurrent_creation", test_concurrent_creation},
       {"shared_lookup", test_shared_lookup},
       {"slot_lifetime", test_slot_lifetime},
+      {"slot_claim_recycles", test_slot_claim_recycles},
+      {"declared_slot_without_claim", test_declared_slot_without_claim},
+      {"installed_slot_without_claim", test_installed_slot_without_claim},
+      {"install_requires_unclaimed_slot", test_install_requires_unclaimed_slot},
       {"schema_versions", test_schema_versions},
 
       {"table_lock_modes", test_table_lock_modes},

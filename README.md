@@ -6,6 +6,7 @@
 
 <p>
 <a href="https://github.com/leviathan0992/pulseten/actions/workflows/ci.yml"><img src="https://github.com/leviathan0992/pulseten/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/leviathan0992/pulseten/tags"><img src="https://img.shields.io/github/v/tag/leviathan0992/pulseten?filter=v*&sort=semver&include_prereleases&label=version" alt="Version"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
 
@@ -19,9 +20,12 @@
 
 ## Overview
 
-PulseTen is an embedded time-series database built on [DuckDB](https://duckdb.org). Time-series data is written through a native time-series API, and SQL tables are read and written through SQL.
+PulseTen is an embedded time-series database built on [DuckDB](https://duckdb.org). Time-series data is written through a native API, and SQL tables are used through SQL. Like SQLite, it runs inside your process, with no server to deploy.
 
-## Highlights
+> [!NOTE]
+> PulseTen's first stable release is 0.1.0. Until then, each 0.1.0-rc.N release candidate may change the API or the on-disk format; the [changelog](CHANGELOG.md) describes every such change.
+
+## Features
 
 - **Time-series and SQL tables, one database.** Metrics are written to time-series tables through a native API; hosts, devices and other reference data live in SQL tables with ACID transactions. A single SQL query joins both, with no data movement.
 - **Fast ingestion.** A write appends one batch to the write-ahead log and to a columnar memtable; a background thread flushes it into DuckDB in bulk.
@@ -29,7 +33,7 @@ PulseTen is an embedded time-series database built on [DuckDB](https://duckdb.or
 - **Time partitioning.** Time-series data is organized into hour-aligned partitions. Queries prune partitions outside their time range, and retention drops expired partitions whole.
 - **Compact storage.** Flushed data is kept in DuckDB's columnar format, where each column is compressed with lightweight encodings such as RLE, bit-packing, dictionary/FSST and ALP for floating-point values.
 - **Crash recovery.** Time-series writes are group-committed to a write-ahead log and replayed on open, so a process crash loses nothing. By default a power loss may lose the most recent writes; optional WAL sync makes each write durable before it returns.
-- **Embeddable.** A single header and a self-contained static library. Ships with native Go bindings.
+- **Embeddable, from C, C++ and Go.** A single header and a self-contained static library, with native Go bindings.
 
 ## Architecture
 
@@ -56,7 +60,7 @@ flowchart LR
   style duckdb fill:none,stroke:#8b949e,stroke-dasharray:4 3,color:#8b949e
 ```
 
-Time-series writes are appended to a write-ahead log and buffered in a columnar memtable, which a background thread flushes into hour-aligned DuckDB partitions in bulk, through DuckDB's Appender. SQL tables are native DuckDB tables. Each query runs in DuckDB against one consistent snapshot of the partitions, the SQL tables and the memtable.
+Time-series writes go to the WAL and the memtable, which a background thread flushes into hour-aligned DuckDB partitions. SQL tables are native DuckDB tables. Each query reads the partitions, the SQL tables and the memtable as one snapshot.
 
 ## Performance
 
@@ -149,14 +153,21 @@ See [examples/quickstart.cc](examples/quickstart.cc) and [examples/quickstart.go
 go get github.com/leviathan0992/pulseten/go
 ```
 
-The package uses prebuilt static libraries of PulseTen and DuckDB, so neither is compiled. It requires Go 1.22+, and a C/C++ compiler to link the libraries, such as `g++` on Linux or the Xcode command line tools on macOS.
+On the platforms below, the package uses prebuilt static libraries of PulseTen and DuckDB, so neither is compiled. It requires Go 1.22+, and a C/C++ compiler to link the libraries, such as `g++` on Linux or the Xcode command line tools on macOS.
 
 | Platform | Build command |
 | --- | --- |
 | macOS 12+ on Apple silicon | `go build` |
 | Linux on x86-64 or ARM64, glibc | `go build` |
 | Linux on x86-64 or ARM64, musl (such as Alpine) | `go build -tags pulseten_use_musl` |
-| Others | [Build from source](#building-from-source) |
+| Others | `go build`, after [building from source](#building-from-source) |
+
+On other platforms, the package links a PulseTen built from source, found through pkg-config. Build and install it first, then point pkg-config at it:
+
+```bash
+export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
+go build
+```
 
 ### C and C++
 
@@ -180,7 +191,7 @@ cmake --install build --prefix /opt/pulseten
 
 This installs `pulseten.h` and `libpulseten.a`, a static library that includes DuckDB, with a CMake package (`PulseTen::pulseten`) and a pkg-config file (`pulseten.pc`).
 
-To use this library from Go instead of the prebuilt ones, build with the tag `pulseten_use_pkgconfig`. Platforms without prebuilt libraries use it by default.
+On platforms with prebuilt libraries, Go uses those by default. To use your own build instead, for example a modified or debug one, build with the tag `pulseten_use_pkgconfig`:
 
 ```bash
 export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
@@ -189,13 +200,11 @@ go build -tags pulseten_use_pkgconfig
 
 ## Documentation
 
-- [include/pulseten.h](include/pulseten.h): the complete C API reference, covering durability, recovery, locking and memory limits.
-- [go/](go): the Go package; run `go doc -all` there for its full API.
-- [docs/benchmark.md](docs/benchmark.md): benchmark setup and full results.
-
-## Status
-
-PulseTen is in its 0.x series. Until 1.0, a minor release may change the API or the on-disk format; the release notes describe every such change.
+- [docs/guide.md](docs/guide.md): The user guide, covering the data model, writing, querying, SQL tables, retention, durability and operation.
+- [include/pulseten.h](include/pulseten.h): The complete C API reference, covering durability, recovery, locking and memory limits.
+- [go/](go): The Go package; run `go doc -all` there for its full API.
+- [docs/benchmark.md](docs/benchmark.md): Benchmark setup and full results.
+- [CHANGELOG.md](CHANGELOG.md): Changes in each release.
 
 ## License
 

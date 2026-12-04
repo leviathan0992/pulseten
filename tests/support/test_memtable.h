@@ -64,8 +64,8 @@ static inline schema_ref_t snapshot_schema(const memtable::snapshot_t &snapshot,
 Production uses the same storage reservation and version-resolution paths. */
 class test_memtable final : private ut_noncopyable {
  public:
-  typedef memtable::snapshot_t snapshot_t;
-  typedef memtable::stats_t stats_t;
+  using snapshot_t = memtable::snapshot_t;
+  using stats_t = memtable::stats_t;
 
   /** Create independent table metadata and batch storage for a test. */
   static db_status_t create(batch_seq_t seq, uint64_t limit,
@@ -120,7 +120,7 @@ class test_memtable final : private ut_noncopyable {
   /** Reserve a batch together with its table-owned schema version. */
   db_status_t reserve(batch_seq_t seq, ingest_plan_t &plan) {
     db_table *table = nullptr;
-    if (const db_status_t err = storage_test_access::find_or_create_table(
+    if (const db_status_t err = storage_test_access::install_table_slot(
             m_storage, plan.m_batch.m_table_name, table);
         !err.ok()) {
       return (err);

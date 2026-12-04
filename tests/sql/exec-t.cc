@@ -122,6 +122,8 @@ static void test_native_table_names() {
 
   CHECK(database->exec("CREATE TABLE K (id BIGINT)").ok());
   CHECK_EQ(write_id(*database, 1).code(), DB_INVALID_ARGUMENT);
+  CHECK_EQ(database->create_table("k", db::create_table_options_t()).code(),
+           DB_INVALID_ARGUMENT);
   CHECK(database
             ->exec("ALTER TABLE K RENAME TO devices; "
                    "CREATE VIEW k AS SELECT * FROM devices")
@@ -129,6 +131,73 @@ static void test_native_table_names() {
   CHECK_EQ(write_id(*database, 1).code(), DB_INVALID_ARGUMENT);
   CHECK(database->exec("DROP VIEW k").ok());
   CHECK(write_id(*database, 1).ok());
+  CHECK_EQ(database->exec("CREATE TABLE \"K\" (id BIGINT)").code(),
+           DB_INVALID_ARGUMENT);
+  CHECK_EQ(database->exec("CREATE TABLE \"_PT_hidden\" (id BIGINT)").code(),
+           DB_INVALID_ARGUMENT);
+
+  db_close(database);
+}
+
+/** Unicode SQL names and ASCII time-series names stay distinct across
+writes and recovery. */
+static void test_unicode_table_names(bool sql_first, bool declared,
+                                     bool stored) {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+
+  const char *sql =
+      "CREATE TABLE \"K\" (id BIGINT); "
+      "INSERT INTO \"K\" VALUES (42)";
+  if (sql_first) {
+    CHECK(database->exec(sql).ok());
+  }
+
+  if (declared) {
+    CHECK(database->create_table("k", db::create_table_options_t()).ok());
+  }
+
+  CHECK(write_id(*database, 7).ok());
+  if (!sql_first) {
+    CHECK(database->exec(sql).ok());
+  }
+
+  CHECK_EQ(query_int(*database, "SELECT id FROM k"), 7);
+  CHECK_EQ(query_int(*database, "SELECT id FROM \"K\""), 42);
+
+  if (stored) {
+    db::flush_info_t info;
+    CHECK(database->flush(info).ok());
+    CHECK_EQ(info.m_writes, 1);
+  }
+
+  CHECK_EQ(test_flushed_seq(*database), stored ? 1 : 0);
+  db_close(database);
+  database = nullptr;
+
+  const db_status_t reopened =
+      db_open(dir.m_path, deferred_flush_options(), &database);
+  CHECK(reopened.ok());
+  if (!reopened.ok()) {
+    fprintf(stderr, "reopen failed: %s\n", reopened.message().c_str());
+
+    return;
+  }
+
+  CHECK_EQ(test_flushed_seq(*database), stored ? 1 : 0);
+  CHECK_EQ(query_int(*database, "SELECT count(*) FROM k"), 1);
+  CHECK_EQ(query_int(*database, "SELECT id FROM k"), 7);
+  CHECK_EQ(query_int(*database, "SELECT count(*) FROM \"K\""), 1);
+  CHECK_EQ(query_int(*database, "SELECT id FROM \"K\""), 42);
+  CHECK_EQ(database->exec("CREATE TABLE \"K\" (id BIGINT)").code(),
+           DB_INVALID_ARGUMENT);
+
+  CHECK(write_id(*database, 8).ok());
+  db::flush_info_t info;
+  CHECK(database->flush(info).ok());
+  CHECK_EQ(query_int(*database, "SELECT sum(id) FROM k"), 15);
+  CHECK_EQ(query_int(*database, "SELECT id FROM \"K\""), 42);
 
   db_close(database);
 }
@@ -372,6 +441,7 @@ static void test_exec_memtable_scan() {
 /** Catalog tampering cannot hide stored or replayed time-series schemas. */
 static void test_invalid_stored_objects() {
   const char *statements[] = {"CREATE TABLE _pt_orphan (v BIGINT)",
+                              "CREATE TABLE \"_PT_orphan\" (v BIGINT)",
                               "CREATE TABLE m (v BIGINT)",
                               "CREATE TABLE hot (v BIGINT)"};
 
@@ -421,6 +491,22 @@ int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"native_sql", test_native_sql},
       {"native_table_names", test_native_table_names},
+      {"unicode_names/sql_first_wal",
+       [] { test_unicode_table_names(true, false, false); }},
+      {"unicode_names/ts_first_wal",
+       [] { test_unicode_table_names(false, false, false); }},
+      {"unicode_names/sql_first_stored",
+       [] { test_unicode_table_names(true, false, true); }},
+      {"unicode_names/ts_first_stored",
+       [] { test_unicode_table_names(false, false, true); }},
+      {"unicode_names/sql_first_declared_wal",
+       [] { test_unicode_table_names(true, true, false); }},
+      {"unicode_names/ts_first_declared_wal",
+       [] { test_unicode_table_names(false, true, false); }},
+      {"unicode_names/sql_first_declared_stored",
+       [] { test_unicode_table_names(true, true, true); }},
+      {"unicode_names/ts_first_declared_stored",
+       [] { test_unicode_table_names(false, true, true); }},
       {"exec_names", test_exec_names},
       {"exec_time_series_diagnostic", test_exec_time_series_diagnostic},
       {"exec_memtable_scan", test_exec_memtable_scan},

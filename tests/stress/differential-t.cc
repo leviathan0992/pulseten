@@ -91,7 +91,7 @@ struct diff_row_t {
 };
 
 /** Rows of one result as text; NULL is a value no cast produces. */
-typedef std::vector<std::vector<std::string>> diff_rows_t;
+using diff_rows_t = std::vector<std::vector<std::string>>;
 
 /** Stands for NULL in diff_rows_t. */
 static const char *const DIFF_NULL = "\x01NULL";

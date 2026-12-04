@@ -53,7 +53,7 @@ static void test_new_table() {
   const db_status_t status = plan_for(nullptr, "metrics", points, 2, plan);
   CHECK(status.ok());
   CHECK(status.message().empty());
-  CHECK(plan.creates_table());
+  CHECK(plan.initializes_schema());
 
   /* Columns in order of first appearance. */
   const char *names[] = {"time", "host", "cpu", "up", "region", "msg"};
@@ -154,7 +154,7 @@ static void test_existing_table() {
   /* Same columns: no directory change. */
   ingest_plan_t same;
   CHECK(plan_for(&initial_schema, "m", &p, 1, same).ok());
-  CHECK(!same.creates_table());
+  CHECK(!same.initializes_schema());
   CHECK(same.m_batch.m_columns.size() == 2);
   CHECK(same.m_new_columns.empty());
 

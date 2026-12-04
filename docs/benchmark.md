@@ -157,9 +157,9 @@ An Apple M1 with 8 cores and 16 GB of memory, running macOS 15.7.7, Apple clang
 16.0.0 and Go 1.27.1. Each engine runs in-process, one at a time, on a desktop
 with its usual applications open. Each run starts once the one-minute load
 average is below 6, or after waiting 5 minutes. Prometheus TSDB and SQLite
-ran in one session. PulseTen ran in a second session the same night, together
-with SQLite's 1,000-host queries, since in the first session SQLite had read
-part of its 3.4 GB database from disk.
+ran in one session and PulseTen in a second the same night; SQLite's 1,000-host
+queries were rerun in the second session after part of its database had been
+read from disk in the first.
 
 ## Results
 

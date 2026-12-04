@@ -88,8 +88,8 @@ static std::vector<unsigned char> read_file(const test_dir_t &dir) {
   std::vector<unsigned char> data;
   os_file_t file;
   uint64_t size = 0;
-  if (!os_file_open(dir.file(wal_file_name(1).c_str()).c_str(), OS_FILE_OPEN,
-                    file)
+  if (!os_file_open(dir.file(wal_file_name(1).c_str()).c_str(),
+                    os_file_open_mode_t::OS_FILE_OPEN, file)
            .ok()) {
     return (data);
   }
@@ -111,8 +111,8 @@ static std::vector<unsigned char> read_file(const test_dir_t &dir) {
 static void write_file(const test_dir_t &dir,
                        const std::vector<unsigned char> &data) {
   os_file_t file;
-  CHECK(os_file_open(dir.file(wal_file_name(1).c_str()).c_str(), OS_FILE_OPEN,
-                     file)
+  CHECK(os_file_open(dir.file(wal_file_name(1).c_str()).c_str(),
+                     os_file_open_mode_t::OS_FILE_OPEN, file)
             .ok());
   CHECK(os_file_truncate(file, 0).ok());
 
@@ -399,6 +399,14 @@ static void test_bad_header() {
   write_file(dir, std::vector<unsigned char>(data.begin(), data.begin() + 10));
   CHECK(test_wal_recover(dir.m_path, c, recovery).code() == DB_CORRUPTION);
 
+  /* An identity of zero is not a usable WAL identity. */
+  test_dir_t zero_dir;
+  make_wal(zero_dir, 3);
+  std::vector<unsigned char> zero = read_file(zero_dir);
+  wal_encode_file_header(&zero[0], 0, ut_read_u64(&zero[24]));
+  write_file(zero_dir, zero);
+  CHECK(test_wal_recover(zero_dir.m_path, c, recovery).code() == DB_CORRUPTION);
+
   return;
 }
 
@@ -412,7 +420,8 @@ static void test_foreign_file() {
 
   os_file_t file;
   const std::string path = dir.file(wal_file_name(2).c_str());
-  REQUIRE(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+  REQUIRE(
+      os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file).ok());
 
   unsigned char header[WAL_FILE_HEADER_BYTES];
   wal_encode_file_header(header, 2, 2);

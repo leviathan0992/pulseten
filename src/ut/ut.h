@@ -28,7 +28,7 @@
 /* ==================== Basic types and assertions ==================== */
 
 /** Sequence number of an accepted write batch, starting from 1. */
-typedef uint64_t batch_seq_t;
+using batch_seq_t = uint64_t;
 
 /** Report a failed assertion and abort the process. */
 [[noreturn]] void ut_assertion_failed(const char *expr, const char *file,
@@ -52,6 +52,24 @@ have side effects because release builds do not evaluate it. */
 #else
 #define ut_ad(EXPR) (static_cast<void>(0))
 #endif /* PT_DEBUG */
+
+/* ========================= Branch prediction ======================== */
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Hint that expr is true without assuming it. Evaluate once; return bool. */
+#define UT_LIKELY(EXPR) \
+  (static_cast<bool>(__builtin_expect(static_cast<bool>(EXPR), 1)))
+
+/** Hint that expr is false without assuming it. Evaluate once; return bool. */
+#define UT_UNLIKELY(EXPR) \
+  (static_cast<bool>(__builtin_expect(static_cast<bool>(EXPR), 0)))
+#else
+/** Without compiler hints, evaluate expr once and return its bool value. */
+#define UT_LIKELY(EXPR) (static_cast<bool>(EXPR))
+
+/** Without compiler hints, evaluate expr once and return its bool value. */
+#define UT_UNLIKELY(EXPR) (static_cast<bool>(EXPR))
+#endif /* __GNUC__ || __clang__ */
 
 /* ========================= Object ownership ========================= */
 
@@ -204,6 +222,13 @@ struct [[nodiscard]] db_status_t {
   std::string m_message;
 };
 
+/* ========================= String handling ========================== */
+
+/** Fold ASCII A-Z to lowercase in place; every other byte, including any
+UTF-8 sequence, is left unchanged. The length never changes.
+@param[in,out]  text  string to fold */
+void ut_ascii_lower(std::string &text);
+
 /* ========================== Byte encoding =========================== */
 
 /** Store a 16-bit value little-endian. */
@@ -309,7 +334,7 @@ struct ut_mutex_t {
 
 #else
 /** Release builds use the standard mutex without ownership tracking. */
-typedef std::mutex ut_mutex_t;
+using ut_mutex_t = std::mutex;
 
 #endif /* PT_DEBUG */
 
@@ -375,7 +400,7 @@ struct ut_shared_mutex_t {
 };
 #else
 /** Release builds use the standard shared mutex without ownership tracking. */
-typedef std::shared_mutex ut_shared_mutex_t;
+using ut_shared_mutex_t = std::shared_mutex;
 #endif /* PT_DEBUG */
 
 /* ============================== Events ============================== */

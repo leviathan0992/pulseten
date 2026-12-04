@@ -591,7 +591,7 @@ bool db_cursor::tables_locked(const std::vector<std::string> &names) const {
 
     if (std::none_of(m_table_locks.begin(), m_table_locks.end(),
                      [table](const db_table_lock_guard &guard) {
-                       return guard.holds(*table);
+                       return (guard.holds(*table));
                      })) {
       return (false);
     }
@@ -723,7 +723,8 @@ db_status_t db::explain(const std::string &sql, std::string &plan,
 
     for (size_t r = 0; r < rows.size(); ++r) {
       for (size_t c = 0; c < rows[r].size(); ++c) {
-        plan += rows[r][c].m_string + "\n";
+        plan += rows[r][c].m_string;
+        plan += '\n';
       }
     }
   }

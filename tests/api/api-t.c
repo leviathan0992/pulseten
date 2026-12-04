@@ -628,6 +628,14 @@ static void test_limits(void) {
   CHECK(pulseten_write(db, "too_many_tags", points, 1) ==
         PULSETEN_LIMIT_EXCEEDED);
 
+  /* A tag value is a string and shares the same length limit. */
+  tag.m_name = "host";
+  tag.m_name_length = 4;
+  tag.m_value = "x";
+  tag.m_value_length = PULSETEN_MAX_STRING_BYTES + 1;
+  points[0].m_tag_count = 1;
+  CHECK(pulseten_write(db, "long_tag", points, 1) == PULSETEN_LIMIT_EXCEEDED);
+
   points[0].m_tags = NULL;
   points[0].m_tag_count = 0;
 
@@ -1351,12 +1359,16 @@ static void test_thread_options(void) {
     pulseten_stats_t unchanged;
     pulseten_stats(db, &unchanged);
     CHECK(unchanged.m_duckdb_threads == stats.m_duckdb_threads);
+
+    /* A NULL output is ignored, even with an open database. */
+    pulseten_stats(db, NULL);
     pulseten_close(db);
   }
 
   pulseten_stats_t empty;
   pulseten_stats(NULL, &empty);
   CHECK(empty.m_duckdb_threads == 0);
+  pulseten_stats(NULL, NULL);
 }
 
 /** DuckDB execution OOM keeps its public category and terminal diagnostic. */

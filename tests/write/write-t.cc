@@ -53,19 +53,16 @@ static std::string value_text(const query_value_t &value, data_type_t type) {
   switch (type) {
     case data_type_t::BOOLEAN:
       return (value.m_boolean ? "true" : "false");
-
     case data_type_t::BIGINT:
     case data_type_t::TIMESTAMP:
       snprintf(buf, sizeof(buf), "%lld",
                static_cast<long long>(value.m_integer));
 
       return (buf);
-
     case data_type_t::DOUBLE:
       snprintf(buf, sizeof(buf), "%.17g", value.m_double);
 
       return (buf);
-
     case data_type_t::VARCHAR:
       return ("'" + value.m_string + "'");
   }
@@ -1027,7 +1024,8 @@ static void test_wal_tail_boundary() {
 
       const std::string path = dir.file(wal_file_name(1).c_str());
       os_file_t file = OS_FILE_CLOSED;
-      CHECK(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+      CHECK(os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+                .ok());
 
       uint64_t size = 0;
       CHECK(os_file_size(file, size).ok());
@@ -1063,7 +1061,9 @@ static void test_wal_tail_boundary() {
         CHECK(status.message().find("before required sequence 2") !=
               std::string::npos);
         CHECK(database == nullptr);
-        CHECK(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+        CHECK(
+            os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+                .ok());
 
         uint64_t after_size = 0;
         CHECK(os_file_size(file, after_size).ok());
@@ -1119,7 +1119,8 @@ static void test_recovery_timestamp_range() {
 
     const std::string path = dir.file(wal_file_name(1).c_str());
     os_file_t file = OS_FILE_CLOSED;
-    REQUIRE(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+    REQUIRE(os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+                .ok());
     const size_t valid_bytes =
         WAL_FILE_HEADER_BYTES + WAL_RECORD_HEADER_BYTES + payload.size();
     std::vector<unsigned char> bytes(valid_bytes + 2, 0xff);
@@ -1148,7 +1149,9 @@ static void test_recovery_timestamp_range() {
         CHECK(database == nullptr);
       }
 
-      REQUIRE(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+      REQUIRE(
+          os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file)
+              .ok());
       uint64_t size = 0;
       REQUIRE(os_file_size(file, size).ok());
       CHECK_EQ(size, valid ? valid_bytes : bytes.size());

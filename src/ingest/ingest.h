@@ -49,7 +49,7 @@
 #define INGEST_MAX_BATCH_DAYS 32
 
 /** Longest tag or string field value, in bytes. */
-#define INGEST_MAX_STRING_BYTES (1024 * 1024)
+#define INGEST_MAX_STRING_BYTES (1024ULL * 1024)
 
 /** 1900-01-01 00:00:00 UTC in microseconds. */
 #define INGEST_MIN_TIME_US (-2208988800000000LL)
@@ -61,7 +61,7 @@
 or field, plus string bytes and ceil(points / 8) NULL-bitmap bytes per column
 in the resulting table schema. This excludes encoded table/schema metadata
 and WAL framing; the margin leaves room below the WAL record limit. */
-#define INGEST_MAX_BATCH_BYTES (8 * 1024 * 1024 - 64 * 1024)
+#define INGEST_MAX_BATCH_BYTES (8ULL * 1024 * 1024 - 64 * 1024)
 
 /** Bytes counted for one time, tag or field, before string bytes and NULL
 bitmaps. */
@@ -132,15 +132,17 @@ struct ingest_point_t {
 
 /** Result of ingest_plan(). */
 struct ingest_plan_t {
-  /** Columns to add, in id order, continuing after the base schema. For a
-  new table this includes the time column. */
+  /** Columns to add, in id order, continuing after the base schema. When the
+  schema is not initialized this holds every column, the time column first. */
   std::vector<schema_column_t> m_new_columns;
 
   /** The rows, following the schema after m_new_columns are added. */
   batch_t m_batch{};
 
-  /** Check whether the table does not exist yet. */
-  bool creates_table() const {
+  /** Check whether this plan initializes the column schema. A declared table
+  without columns still needs initialization, so this does not imply that the
+  table itself is uncreated. */
+  bool initializes_schema() const {
     return (m_batch.m_columns.size() == m_new_columns.size());
   }
 };
@@ -160,8 +162,8 @@ bool ingest_validate_utf8(const char *str, size_t len);
 /** Check the remaining input constraints and build the write plan.
 REQUIRES: table_name is normalized and ingest_validate_times() succeeded
 for these points.
-@param[in]   schema  current schema of the table, or NULL if the table does
-                     not exist
+@param[in]   schema  current schema of the table, or NULL if its columns are
+                     not initialized yet
 @param[out]  plan    the plan; empty on failure
 @return DB_SUCCESS, DB_INVALID_ARGUMENT, DB_SCHEMA_CONFLICT or
   DB_LIMIT_EXCEEDED */

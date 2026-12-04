@@ -147,7 +147,7 @@ static void test_round_trip() {
   ingest_point_t p1 = point(TEST_BASE_TIME_US, nullptr, 0, same, 1);
   ingest_plan_t plain;
   CHECK(plan_for(&initial_schema, "rich", &p1, 1, plain).ok());
-  CHECK(!plain.creates_table() && plain.m_new_columns.empty());
+  CHECK(!plain.initializes_schema() && plain.m_new_columns.empty());
 
   assert_round_trip(plain);
 

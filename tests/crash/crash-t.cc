@@ -360,7 +360,8 @@ static void test_db_recovery_skips_stored_payload() {
 
   const std::string path = dir.file(wal_file_name(1).c_str());
   os_file_t file = OS_FILE_CLOSED;
-  REQUIRE(os_file_open(path.c_str(), OS_FILE_OPEN, file).ok());
+  REQUIRE(
+      os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file).ok());
   uint64_t size = 0;
   REQUIRE(os_file_size(file, size).ok());
   std::vector<unsigned char> bytes(size);
@@ -941,7 +942,7 @@ static void test_initialization_recovery() {
                 if (stage == 2) {
                   os_file_t file = OS_FILE_CLOSED;
                   if (!os_file_open((path + "/_pt_.duckdb").c_str(),
-                                    OS_FILE_CREATE, file)
+                                    os_file_open_mode_t::OS_FILE_CREATE, file)
                            .ok() ||
                       !os_file_write(file, "broken", 6, 0).ok() ||
                       !os_file_sync(file).ok()) {

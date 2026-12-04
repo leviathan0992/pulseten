@@ -37,6 +37,33 @@ jobs:
           cmp include/pulseten.h go/pulseten.h
           cmp LICENSE go/LICENSE
 
+  tidy:
+    name: Static analysis
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install analyzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 clang-tidy-18 clang-tools-18
+      # clang-tidy needs only the compilation database; the test matrix builds
+      # and runs the code itself. Configuring with clang keeps the implicit
+      # standard-library include paths in the database.
+      - name: Configure
+        run: |
+          cmake --preset debug \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Analyze sources
+        run: |
+          # Diagnostics report only: .clang-tidy keeps WarningsAsErrors empty
+          # until the baseline is clean. The pattern is searched anywhere in
+          # each path, so anchor it to keep out DuckDB's own src/ tree.
+          run-clang-tidy-18 -p build-debug -quiet "^$GITHUB_WORKSPACE/src/"
+
   test:
     name: ${{ matrix.os }} ${{ matrix.build }}
     runs-on: ${{ matrix.os }}

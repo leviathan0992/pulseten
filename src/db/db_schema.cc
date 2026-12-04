@@ -64,12 +64,7 @@ db_status_t schema_normalize_name(const char *name, size_t len,
   }
 
   out.assign(name, len);
-
-  for (size_t i = 0; i < len; ++i) {
-    if (out[i] >= 'A' && out[i] <= 'Z') {
-      out[i] = static_cast<char>(out[i] - 'A' + 'a');
-    }
-  }
+  ut_ascii_lower(out);
 
   const size_t prefix_len = strlen(SCHEMA_RESERVED_PREFIX);
   if (out.compare(0, prefix_len, SCHEMA_RESERVED_PREFIX) == 0) {
@@ -172,7 +167,6 @@ bool schema_validate_field_type(data_type_t type) {
     case data_type_t::DOUBLE:
     case data_type_t::VARCHAR:
       return (true);
-
     case data_type_t::TIMESTAMP:
       return (false);
   }
@@ -185,16 +179,12 @@ const char *schema_data_type_name(data_type_t type) {
   switch (type) {
     case data_type_t::BOOLEAN:
       return ("BOOLEAN");
-
     case data_type_t::BIGINT:
       return ("BIGINT");
-
     case data_type_t::DOUBLE:
       return ("DOUBLE");
-
     case data_type_t::TIMESTAMP:
       return ("TIMESTAMP");
-
     case data_type_t::VARCHAR:
       return ("VARCHAR");
   }

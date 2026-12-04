@@ -49,9 +49,16 @@ class ingest_planner final : private ut_noncopyable {
   /** Last successful resolution at one input position. The name is borrowed
   from the input batch. */
   struct column_slot_t {
+    /** Original input name; nullptr marks an unused slot. */
     const char *m_name{nullptr};
+
+    /** Name length in bytes, excluding any terminator. */
     size_t m_name_len{0};
+
+    /** Data type required to reuse the cached column id. */
     data_type_t m_data_type{data_type_t::TIMESTAMP};
+
+    /** Zero-based column id across existing and newly added columns. */
     uint32_t m_id{0};
   };
 
@@ -60,8 +67,8 @@ class ingest_planner final : private ut_noncopyable {
                              column_type_t column_type, data_type_t data_type,
                              column_slot_t &slot, uint32_t &col_id);
 
-  /** Record a column used by the current point. */
-  db_status_t mark_column(uint32_t p, uint32_t col_id, bool *seen);
+  /** Record a column used by the current point; seen holds one bit per id. */
+  db_status_t mark_column(uint32_t p, uint32_t col_id, uint64_t &seen);
 
   /** Count a point's UTC day against the batch limit. */
   db_status_t plan_day(uint32_t p, int64_t time_us);
@@ -129,10 +136,8 @@ static const char *ingest_column_type_name(column_type_t column_type) {
   switch (column_type) {
     case column_type_t::TIME:
       return ("time column");
-
     case column_type_t::TAG:
       return ("tag");
-
     case column_type_t::FIELD:
       return ("field");
   }
@@ -212,7 +217,7 @@ static db_status_t ingest_validate_string(uint32_t p, const char *what,
 
   if (len > INGEST_MAX_STRING_BYTES) {
     return (ingest_reject(DB_LIMIT_EXCEEDED,
-                          "point %u: %s is longer than %d bytes", p, what,
+                          "point %u: %s is longer than %llu bytes", p, what,
                           INGEST_MAX_STRING_BYTES));
   }
 
@@ -293,17 +298,20 @@ db_status_t ingest_planner::resolve_column(
 
 /** Remember a column id for the fill pass, rejecting a name that appears
 twice in one point.
-@param[in,out]  seen  columns already used by this point
+@param[in,out]  seen  bit per column id already used by this point
 @return DB_SUCCESS or DB_INVALID_ARGUMENT */
 db_status_t ingest_planner::mark_column(uint32_t p, uint32_t col_id,
-                                        bool *seen) {
-  if (seen[col_id]) {
+                                        uint64_t &seen) {
+  ut_a(col_id < SCHEMA_MAX_COLUMNS);
+
+  const uint64_t bit = uint64_t{1} << col_id;
+  if (UT_UNLIKELY((seen & bit) != 0)) {
     return (ingest_reject(DB_INVALID_ARGUMENT,
                           "point %u: \"%s\" appears more than once", p,
                           column_at(col_id).m_name.c_str()));
   }
 
-  seen[col_id] = true;
+  seen |= bit;
   m_column_ids.push_back(static_cast<uint8_t>(col_id));
 
   return (DB_SUCCESS);
@@ -361,7 +369,7 @@ db_status_t ingest_planner::plan_point(uint32_t p, const ingest_point_t &pt) {
   /* Time column. */
   m_estimated_bytes += INGEST_ESTIMATED_VALUE_BYTES;
 
-  bool seen[SCHEMA_MAX_COLUMNS] = {false};
+  uint64_t seen = 0;
 
   for (uint32_t t = 0; t < pt.m_tag_count; ++t) {
     const ingest_tag_t &tag = pt.m_tags[t];
@@ -428,7 +436,7 @@ db_status_t ingest_planner::plan_point(uint32_t p, const ingest_point_t &pt) {
 
   if (m_estimated_bytes > INGEST_MAX_BATCH_BYTES) {
     return (ingest_reject(DB_LIMIT_EXCEEDED,
-                          "point %u: batch data exceeds %d bytes", p,
+                          "point %u: batch data exceeds %llu bytes", p,
                           INGEST_MAX_BATCH_BYTES));
   }
 
@@ -519,7 +527,8 @@ db_status_t ingest_validate_times(const ingest_point_t *points,
   min_time_us = max_time_us = points[0].m_time_us;
   for (uint32_t p = 0; p < n_points; ++p) {
     const int64_t time_us = points[p].m_time_us;
-    if (time_us < INGEST_MIN_TIME_US || time_us >= INGEST_MAX_TIME_US) {
+    if (UT_UNLIKELY(time_us < INGEST_MIN_TIME_US ||
+                    time_us >= INGEST_MAX_TIME_US)) {
       return (ingest_reject(DB_INVALID_ARGUMENT,
                             "point %u: time is outside [1900, 2200)", p));
     }
@@ -562,7 +571,7 @@ db_status_t ingest_planner::plan(const std::string *table_name,
       column_count() * static_cast<uint64_t>((n_points + 7) / 8);
 
   if (m_estimated_bytes > INGEST_MAX_BATCH_BYTES) {
-    return (ingest_reject(DB_LIMIT_EXCEEDED, "batch data exceeds %d bytes",
+    return (ingest_reject(DB_LIMIT_EXCEEDED, "batch data exceeds %llu bytes",
                           INGEST_MAX_BATCH_BYTES));
   }
 
@@ -892,8 +901,6 @@ bool ingest_reader::read_column(uint32_t n_rows, batch_column_t &col) {
     return (false);
   }
 
-  col.reset(static_cast<data_type_t>(type), n_rows);
-
   const size_t bitmap_len = (n_rows + 7) / 8;
   const unsigned char *bitmap = read_bytes(bitmap_len);
   if (bitmap == nullptr) {
@@ -905,6 +912,9 @@ bool ingest_reader::read_column(uint32_t n_rows, batch_column_t &col) {
   if (n_rows % 8 != 0 && (bitmap[bitmap_len - 1] >> (n_rows % 8)) != 0) {
     return (false);
   }
+
+  /* Allocate the column only once the payload carries a full bitmap. */
+  col.reset(static_cast<data_type_t>(type), n_rows);
 
   for (uint32_t row = 0; row < n_rows; ++row) {
     if (!m_valid) {
@@ -964,7 +974,7 @@ change.
 @return true if they do */
 static bool ingest_validate_plan(const ingest_plan_t &plan) {
   const size_t n_new = plan.m_new_columns.size();
-  if (plan.creates_table()) {
+  if (plan.initializes_schema()) {
     if (n_new == 0) {
       return (false);
     }
@@ -977,12 +987,12 @@ static bool ingest_validate_plan(const ingest_plan_t &plan) {
     }
   }
 
-  /* Only a new table has a time column. */
+  /* Only an uninitialized schema starts with a time column. */
   for (size_t i = 0; i < n_new; ++i) {
     const schema_column_t &def = plan.m_new_columns[i];
 
     if (def.m_column_type == column_type_t::TIME) {
-      if (!(plan.creates_table() && i == 0)) {
+      if (!(plan.initializes_schema() && i == 0)) {
         return (false);
       }
     } else if (def.m_column_type == column_type_t::TAG) {

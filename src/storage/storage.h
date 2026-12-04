@@ -119,7 +119,7 @@ struct ingest_point_t;
 #define STORAGE_MAX_RETENTION_HOURS 2640000
 
 /** A partition, by (table id, start hour). */
-typedef std::pair<uint64_t, int64_t> storage_partition_key_t;
+using storage_partition_key_t = std::pair<uint64_t, int64_t>;
 
 /** Metadata for one physical DuckDB partition table. */
 struct storage_partition_t {
@@ -259,12 +259,28 @@ class storage final : private ut_noncopyable {
  public:
   /** Runtime settings selected at database open. */
   struct runtime_options_t {
+    /** Unretired column data that makes new writers wait, in bytes; 0 never
+    waits. */
     uint64_t m_memtable_limit_bytes{0};
+
+    /** Size at which the WAL starts a new file, in bytes. */
     uint64_t m_wal_file_size_bytes{WAL_DEFAULT_FILE_SIZE_BYTES};
+
+    /** Idle wait between background passes, in milliseconds; greater than 0. */
     uint32_t m_flush_interval_ms{200};
+
+    /** Maximum wait for each table or namespace lock, in milliseconds; 0 waits
+    indefinitely. */
     uint32_t m_write_lock_timeout_ms{0};
+
+    /** Default retention for this open, in hours; 0 keeps everything. */
     uint32_t m_retention_hours{0};
+
+    /** Maximum future timestamp offset for new writes, in seconds; 0 disables
+    the check. */
     uint32_t m_max_future_skew_seconds{0};
+
+    /** Sync the WAL before acknowledging a write group. */
     bool m_wal_sync{false};
   };
 
@@ -457,14 +473,23 @@ class storage final : private ut_noncopyable {
                          bool full_sync, bool initialize_catalog);
 
  private:
-  /** Find or create a name slot. Release the cache lock before taking its S/X
-  lock. With a guard, the returned pointer is valid while the guard holds the
-  slot; without one, the slot is kept until close.
+  /** Acquire a name slot for a table lock. Stable slots found on the fast path
+  need no claim; the slow path binds a claim to the guard when creating or
+  reusing a slot. Release the cache lock before taking its S/X lock.
   @param[out] out table object, or NULL on failure
   @param[in,out] guard empty guard that keeps an unpublished slot alive
   @return DB_SUCCESS or DB_OUT_OF_MEMORY */
-  db_status_t find_or_create_table(const std::string &name, db_table *&out,
-                                   db_table_lock_guard *guard = nullptr);
+  db_status_t acquire_table_slot(const std::string &name, db_table *&out,
+                                 db_table_lock_guard &guard);
+
+  /** Install a slot retained until close, for recovery or test setup only.
+  The caller must exclude concurrent acquisition and release of this name.
+  An existing slot must have no active claims; installation neither adopts
+  a claimed provisional slot nor resets its count. Installed slots keep a
+  zero count, so later acquisitions reuse them without reclamation claims.
+  @param[out] out installed table object, or NULL on failure
+  @return DB_SUCCESS or DB_OUT_OF_MEMORY */
+  db_status_t install_table_slot(const std::string &name, db_table *&out);
 
   /** Find a published or permanent slot without creating one. Slots still
   being claimed by first writes are not returned.
@@ -476,12 +501,16 @@ class storage final : private ut_noncopyable {
                             ingest_plan_t &plan,
                             uint32_t default_partition_hours);
 
-  /** Restore a persistent name with no column directory before WAL replay. */
-  db_status_t restore_declared(const std::string &name);
+  /** Restore a persistent name with no column directory before WAL replay.
+  @param[out] out  permanent slot reserved for the name
+  @return DB_SUCCESS, DB_CORRUPTION for an existing schema, or an allocation
+    error */
+  db_status_t restore_declared(const std::string &name, db_table *&out);
 
   /** Restore a stored table schema before WAL replay.
+  @param[out] out  permanent slot holding the schema
   @return DB_SUCCESS, DB_CORRUPTION for duplicates, or DB_OUT_OF_MEMORY */
-  db_status_t restore_schema(const schema_t &schema);
+  db_status_t restore_schema(const schema_t &schema, db_table *&out);
 
   /** Guards release their slot claims. */
   friend class db_table_lock_guard;
@@ -524,8 +553,14 @@ class storage final : private ut_noncopyable {
   static db_status_t replay(void *context, batch_seq_t seq,
                             const unsigned char *payload, size_t len);
 
-  /** Create the memtable at F and restore the current column directories. */
+  /** Create the memtable at F; replay and directory restoration build on it. */
   db_status_t init_memtable();
+
+  /** Rebuild the runtime table directory from the stored catalog.
+  REQUIRES: the memtable exists at F.
+  Must run before open_wal(): replay resolves stored column ids and schema
+  versions against these entries. */
+  db_status_t restore_table_directory();
 
   /** Open or create the WAL, replay writes after F and verify its boundaries.
   The table directory must already contain the stored schemas. */
@@ -773,7 +808,7 @@ class storage final : private ut_noncopyable {
   /* Protected by m_snapshot_mutex. */
 
   /** close() asks the flusher to exit. */
-  bool m_flusher_stop{false};
+  bool m_flusher_stop_requested{false};
 
   /** Historical diagnostic only; success does not erase the last failure. */
   db_status_t m_last_background_error;

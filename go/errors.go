@@ -20,8 +20,9 @@ const (
 	// CodeError is a SQL error, or a failure with no more specific code.
 	CodeError Code = C.PULSETEN_ERROR
 
-	// CodeInvalidArgument means a write or statement was rejected; nothing
-	// changed.
+	// CodeInvalidArgument means a call or the rejected statement was refused
+	// before it took effect. Earlier statements of a multi-statement Exec may
+	// already have committed; a single Write batch is all or nothing.
 	CodeInvalidArgument Code = C.PULSETEN_INVALID_ARGUMENT
 
 	// CodeSchemaConflict means a write gives an existing column another kind

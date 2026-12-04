@@ -90,7 +90,7 @@ struct schema_column_t {
 
 /** Column count identifies an append-only schema version within one table.
 Zero is invalid; versions are bounded by SCHEMA_MAX_COLUMNS. */
-typedef uint32_t schema_version_t;
+using schema_version_t = uint32_t;
 
 /** A logical column directory. Never modified once published; adding
 columns publishes a new directory. */

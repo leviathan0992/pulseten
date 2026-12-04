@@ -25,13 +25,13 @@
 #include "ut.h"
 
 /** Open file descriptor. */
-typedef int os_file_t;
+using os_file_t = int;
 
 /** Value of an os_file_t that is not open. */
 #define OS_FILE_CLOSED (-1)
 
 /** How os_file_open() treats the path. */
-enum os_file_open_mode_t {
+enum class os_file_open_mode_t {
   /** Open an existing file for reading and writing. */
   OS_FILE_OPEN,
 

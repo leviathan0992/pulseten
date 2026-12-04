@@ -21,6 +21,8 @@
 #include "ut.h"
 #include "ut_debug.h"
 
+/** Marker file that names a PulseTen database directory. Open creates it;
+Drop removes it after every other entry. */
 #define DB_DIRECTORY_LOCK "LOCK"
 
 /** Hold the directory lock until all database resources close.
@@ -47,8 +49,13 @@ class db_directory final : private ut_noncopyable {
  private:
   /** Inode captured during preflight; spill children have no subdirectories. */
   struct entry_t {
+    /** Entry name relative to its parent directory. */
     std::string m_name;
+
+    /** Inode and type captured at listing time; deletion rechecks it. */
     struct stat m_stat{};
+
+    /** Entries of the spill directory; empty for every other entry. */
     std::vector<entry_t> m_children;
   };
 

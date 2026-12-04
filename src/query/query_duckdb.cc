@@ -366,6 +366,15 @@ static duckdb::unique_ptr<duckdb::TableRef> query_replace_table(
   duckdb::Parser parser = duckdb::Parser::GetBuiltinParser();
   parser.ParseQuery(sql);
 
+  /* The scanner builds this SELECT itself, so an empty parse is a defect. */
+  if (parser.statements.empty()) {
+    const db_status_t unparsable(DB_ERROR,
+                                 "generated scan query did not parse: " + name);
+    query_registry::instance().record_error(token, unparsable);
+
+    return (nullptr);
+  }
+
   duckdb::unique_ptr<duckdb::SelectStatement> select =
       duckdb::unique_ptr_cast<duckdb::SQLStatement, duckdb::SelectStatement>(
           std::move(parser.statements[0]));
@@ -423,7 +432,6 @@ static db_status_t query_validate_table_ref(duckdb::TableRef &ref) {
     case duckdb::TableReferenceType::BOUND_TABLE_REF:
       return (db_status_t(DB_INVALID_ARGUMENT,
                           "table functions and system objects cannot be read"));
-
     default:
       /* Joins, subqueries, VALUES, CTE references, empty FROM. */
       return (DB_SUCCESS);
@@ -1064,8 +1072,8 @@ db_status_t query_sql_validator::validate(duckdb::SQLStatement &statement) {
 }
 
 /** Parsed statements: one syntax tree each. */
-typedef duckdb::vector<duckdb::unique_ptr<duckdb::SQLStatement>>
-    query_syntax_trees_t;
+using query_syntax_trees_t =
+    duckdb::vector<duckdb::unique_ptr<duckdb::SQLStatement>>;
 
 /** Open the C API handle of parsed statements: one syntax tree each.
 @param[in]  handle  handle from duckdb_extract_statements() */
@@ -1125,17 +1133,13 @@ static duckdb::Value query_param_to_value(query_param_t &&param) {
   switch (param.m_data_type) {
     case data_type_t::BOOLEAN:
       return (duckdb::Value::BOOLEAN(param.m_value.m_boolean));
-
     case data_type_t::BIGINT:
       return (duckdb::Value::BIGINT(param.m_value.m_integer));
-
     case data_type_t::DOUBLE:
       return (duckdb::Value::DOUBLE(param.m_value.m_double));
-
     case data_type_t::TIMESTAMP:
       return (duckdb::Value::TIMESTAMP(
           duckdb::timestamp_t(param.m_value.m_integer)));
-
     case data_type_t::VARCHAR:
       return (duckdb::Value(std::move(param.m_value.m_string)));
   }
@@ -1726,7 +1730,6 @@ static void query_apply_time_filter(const duckdb::ParsedExpression &expr,
 
       return;
     }
-
     case duckdb::ExpressionClass::COMPARISON: {
       const duckdb::ComparisonExpression &cmp =
           expr.Cast<duckdb::ComparisonExpression>();
@@ -1742,7 +1745,6 @@ static void query_apply_time_filter(const duckdb::ParsedExpression &expr,
 
       return;
     }
-
     case duckdb::ExpressionClass::BETWEEN: {
       const duckdb::BetweenExpression &between =
           expr.Cast<duckdb::BetweenExpression>();
@@ -1758,7 +1760,6 @@ static void query_apply_time_filter(const duckdb::ParsedExpression &expr,
 
       return;
     }
-
     default:
       return;
   }

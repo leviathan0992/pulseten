@@ -408,13 +408,13 @@ void memtable::schema_versions(
   std::set<std::string_view> pending(names.begin(), names.end());
 
   /* Limit work per mutex acquisition while walking schema versions. */
-  static const size_t scan_batches = 64;
+  static const size_t schema_scan_batch_limit = 64;
   batch_seq_t seq = snapshot.m_visible_seq;
 
   while (seq > snapshot.m_flushed_seq && !pending.empty()) {
-    const batch_t *entries[scan_batches];
-    const size_t count =
-        std::min<batch_seq_t>(scan_batches, seq - snapshot.m_flushed_seq);
+    const batch_t *entries[schema_scan_batch_limit];
+    const size_t count = std::min<batch_seq_t>(schema_scan_batch_limit,
+                                               seq - snapshot.m_flushed_seq);
 
     {
       ut_lock_guard_t lock(m_mutex);

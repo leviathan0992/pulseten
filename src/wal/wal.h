@@ -132,9 +132,9 @@ struct wal_record_t {
 @param[in]  ctx      caller context
 @param[in]  payload  record payload, valid only during the call
 @return DB_SUCCESS to continue; any other code stops recovery with it */
-typedef db_status_t (*wal_replay_callback_t)(void *ctx, batch_seq_t seq,
-                                             const unsigned char *payload,
-                                             size_t len);
+using wal_replay_callback_t = db_status_t (*)(void *ctx, batch_seq_t seq,
+                                              const unsigned char *payload,
+                                              size_t len);
 
 /** Result of recovering a whole WAL, or one file of it. */
 struct wal_recovery_t {
@@ -216,6 +216,7 @@ class wal final : private ut_noncopyable {
   @param[out]  recovery         recovered boundaries and identity; valid on
                                 success
   @param[in]   expected_id      expected identity; 0 disables the identity check
+                                and is meant for standalone WALs and tests
   @param[in]   sync             sync every appended group
   @param[in]   file_size_bytes  rotation threshold for this open
   @param[in]   required_seq     minimum recovered sequence, such as the stored F

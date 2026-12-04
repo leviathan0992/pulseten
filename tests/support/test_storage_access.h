@@ -35,6 +35,14 @@ class storage_test_access final {
     return (st.m_tables.size());
   }
 
+  /** Inspect a live slot's claim count under the directory lock. */
+  static size_t table_slot_claim_count(const storage &st,
+                                       const db_table &table) {
+    std::shared_lock<ut_shared_mutex_t> lock(st.m_tables_mutex);
+
+    return (table.m_slot_claim_count);
+  }
+
   /** Retain each initialized table's immutable schema in name order. */
   static void collect_schemas(const storage &st,
                               std::vector<schema_ref_t> &schemas) {
@@ -53,13 +61,25 @@ class storage_test_access final {
     return (st.find_table_slot(name));
   }
 
-  static db_status_t find_or_create_table(storage &st, const std::string &name,
-                                          db_table *&table) {
-    return (st.find_or_create_table(name, table));
+  static db_status_t install_table_slot(storage &st, const std::string &name,
+                                        db_table *&table) {
+    return (st.install_table_slot(name, table));
+  }
+
+  static db_status_t acquire_table_slot(storage &st, const std::string &name,
+                                        db_table *&table,
+                                        db_table_lock_guard &guard) {
+    return (st.acquire_table_slot(name, table, guard));
+  }
+
+  static db_status_t restore_declared(storage &st, const std::string &name) {
+    db_table *table = nullptr;
+    return (st.restore_declared(name, table));
   }
 
   static db_status_t restore_schema(storage &st, const schema_t &schema) {
-    return (st.restore_schema(schema));
+    db_table *table = nullptr;
+    return (st.restore_schema(schema, table));
   }
 
   static db_status_t restore_write(storage &st, db_table &table, memtable *mt,

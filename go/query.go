@@ -105,6 +105,10 @@ type Type int
 
 // The column types.
 const (
+	// TypeInvalid is not a column type: it reports an invalid column index or a
+	// NULL result.
+	TypeInvalid Type = C.PULSETEN_TYPE_INVALID
+
 	// TypeBoolean is true or false.
 	TypeBoolean Type = C.PULSETEN_TYPE_BOOLEAN
 

@@ -197,8 +197,8 @@ db_status_t wal::create_file(batch_seq_t first_seq, os_file_t &file) {
   }
 
   os_file_t created_file = OS_FILE_CLOSED;
-  if (const db_status_t err =
-          os_file_open(init_path.c_str(), OS_FILE_CREATE, created_file);
+  if (const db_status_t err = os_file_open(
+          init_path.c_str(), os_file_open_mode_t::OS_FILE_CREATE, created_file);
       !err.ok()) {
     return (err);
   }
@@ -510,7 +510,7 @@ db_status_t wal::replay(os_file_t file, batch_seq_t first_seq, bool is_last,
 
   batch_seq_t header_first = 0;
   if (!wal_decode_file_header(header, recovery.m_wal_id, header_first) ||
-      header_first != first_seq ||
+      recovery.m_wal_id == 0 || header_first != first_seq ||
       (expected_id != 0 && recovery.m_wal_id != expected_id)) {
     return (DB_CORRUPTION);
   }
@@ -600,8 +600,8 @@ db_status_t wal::recover_files(const std::vector<batch_seq_t> &file_first_seqs,
 
     const std::string path = wal_path(m_dir, wal_file_name(file_first_seqs[i]));
 
-    if (const db_status_t err =
-            os_file_open(path.c_str(), OS_FILE_OPEN, m_file);
+    if (const db_status_t err = os_file_open(
+            path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, m_file);
         !err.ok()) {
       return (err);
     }
@@ -900,7 +900,7 @@ db_status_t wal::encode_group(batch_seq_t first_seq,
   ut_ad(m_io_mutex.is_owned());
 
   /* Reuse the group buffer; grow it only when a group needs more space. */
-  if (bytes > m_buffer_capacity_bytes) {
+  if (UT_UNLIKELY(bytes > m_buffer_capacity_bytes)) {
     unsigned char *buffer =
         static_cast<unsigned char *>(realloc(m_buffer, bytes));
     if (buffer == nullptr) {
@@ -1016,7 +1016,8 @@ db_status_t wal::sync() {
   /* Reopen by name so a missing WAL cannot be hidden by an open descriptor. */
   const std::string path = wal_path(m_dir, wal_file_name(m_file_first_seq));
   os_file_t file = OS_FILE_CLOSED;
-  if (const db_status_t err = os_file_open(path.c_str(), OS_FILE_OPEN, file);
+  if (const db_status_t err =
+          os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file);
       !err.ok()) {
     return (err);
   }
