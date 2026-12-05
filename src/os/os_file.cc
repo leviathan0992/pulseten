@@ -289,7 +289,7 @@ static int os_dir_read(DIR *dir, std::vector<std::string> &names) {
 
 /** List a directory's entries, without "." and "..". */
 db_status_t os_dir_list(const char *path, std::vector<std::string> &names) {
-  names.clear();
+  ut_a(names.empty());
 
   DIR *dir = opendir(path);
   if (dir == nullptr) {
@@ -320,7 +320,7 @@ os_file_t os_file_openat(os_file_t dir, const char *name, int flags) {
 
 /** List an open directory; reopening "." gives the stream its own offset. */
 db_status_t os_dir_list_open(os_file_t dir, std::vector<std::string> &names) {
-  names.clear();
+  ut_a(names.empty());
 
   os_file_t copy = os_file_openat(dir, ".", O_RDONLY | O_DIRECTORY);
   if (copy == OS_FILE_CLOSED) {
@@ -389,7 +389,8 @@ db_status_t os_dir_create(const char *path) {
 
 /** Resolve a directory before storing paths for later file operations. */
 db_status_t os_dir_resolve(const char *path, std::string &resolved) {
-  resolved.clear();
+  ut_a(resolved.empty());
+
   if (path == nullptr || path[0] == '\0') {
     return (DB_INVALID_ARGUMENT);
   }

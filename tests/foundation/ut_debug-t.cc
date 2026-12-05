@@ -23,6 +23,7 @@
 #include "test_db_access.h"
 #include "test_fixture.h"
 #include "test_util.h"
+#include "ut.h"
 
 /** Abort promptly if callback reentry prevents the operation from returning. */
 template <typename Function>
@@ -47,8 +48,10 @@ static void test_callback_release(bool replace) {
   run_bounded([&] {
     ut_debug &debug = ut_debug_global();
     int releases = 0, replacements = 0;
-    auto resource = std::shared_ptr<int>(new int(7), [&](int *value) {
-      delete value;
+    int *value = ut_new<int>(7);
+    CHECK(value != nullptr);
+    auto resource = std::shared_ptr<int>(value, [&](int *ptr) {
+      ut_delete(ptr);
       ++releases;
       debug.arm("released", DB_IO_ERROR);
     });
@@ -161,8 +164,10 @@ static void test_callback_copy_race(bool replace) {
     callback_copy_state_t state;
     std::atomic<int> releases{0};
     int replacements = 0;
-    auto resource = std::shared_ptr<int>(new int(7), [&](int *value) {
-      delete value;
+    int *value = ut_new<int>(7);
+    CHECK(value != nullptr);
+    auto resource = std::shared_ptr<int>(value, [&](int *ptr) {
+      ut_delete(ptr);
       ++releases;
       debug.arm("released", DB_IO_ERROR);
     });
@@ -372,8 +377,10 @@ static void test_reset_reentry() {
   run_bounded([] {
     ut_debug &debug = ut_debug_global();
     int releases = 0, calls = 0;
-    auto resource = std::shared_ptr<int>(new int(7), [&](int *value) {
-      delete value;
+    int *value = ut_new<int>(7);
+    CHECK(value != nullptr);
+    auto resource = std::shared_ptr<int>(value, [&](int *ptr) {
+      ut_delete(ptr);
       ++releases;
       debug.arm("released", DB_IO_ERROR);
       debug.set("released", [&] { ++calls; });

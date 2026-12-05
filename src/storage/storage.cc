@@ -407,7 +407,7 @@ db_status_t storage::validate_catalog_tables() {
 
 /** Read SQL table names once for recovery conflict checks. */
 db_status_t storage::read_sql_tables(std::set<std::string> &names) {
-  names.clear();
+  ut_a(names.empty());
   pt_duckdb_rows_t rows;
   if (const db_status_t err = pt_duckdb_exec(
           m_session.connection(),
@@ -2176,7 +2176,7 @@ db_status_t storage::restore_declared(const std::string &name, db_table *&out) {
 
 /** Include declarations while excluding unused slots from failed writes. */
 void storage::collect_table_names(std::set<std::string> &names) const {
-  names.clear();
+  ut_a(names.empty());
   ut_read_lock<> lock(m_tables_mutex);
   for (const auto &[name, table] : m_tables) {
     if (table->exists()) {
@@ -2662,8 +2662,7 @@ batch_seq_t storage::build_write_group(std::vector<wal_record_t> &records) {
   ut_ad(m_write_mutex.is_owned());
   ut_a(!m_write_active);
   ut_a(!m_writes.empty());
-
-  records.clear();
+  ut_a(records.empty());
 
   size_t bytes = 0;
 
@@ -3145,9 +3144,38 @@ void storage::stats(stats_t &stats) {
 
 /* ============================ Snapshots ============================= */
 
+/** Copy the stored partitions overlapping the query and retention window. */
+static void storage_copy_partitions(const storage_table_t &stored,
+                                    const query_range_t &range,
+                                    query_table_t &table) {
+  const int64_t start = std::max(range.m_start_time_us, table.m_cutoff_us);
+  if (start > range.m_end_time_us) {
+    return;
+  }
+
+  const auto &parts = stored.m_partitions;
+  auto first = parts.begin();
+  if (start != INT64_MIN) {
+    /* Include the partition containing start, even if it begins earlier. */
+    first = parts.lower_bound(storage_partition_start_hour(
+        ut_utc_hour(start), stored.m_partition_duration_hours));
+  }
+
+  const auto end = range.m_end_time_us == INT64_MAX
+                       ? parts.end()
+                       : parts.upper_bound(ut_utc_hour(range.m_end_time_us));
+  if (first == parts.begin() && end == parts.end()) {
+    table.m_partitions.reserve(parts.size());
+  }
+  for (auto it = first; it != end; ++it) {
+    table.m_partitions.push_back(it->second);
+  }
+}
+
 /** Build what a query sees from the stored catalog at F and the pinned
 memtable snapshot of writes after F. */
 bool storage::build_query_tables(const std::vector<std::string> &names,
+                                 const query_ranges_t &ranges,
                                  const memtable::snapshot_t &pin,
                                  query_snapshot_t &snapshot) {
   ut_ad(m_snapshot_mutex.is_owned_shared());
@@ -3157,8 +3185,12 @@ bool storage::build_query_tables(const std::vector<std::string> &names,
   std::map<std::string, schema_version_t> versions;
   m_memtable->schema_versions(pin, names, versions);
 
+  /* One fixed now gives every table in the query a consistent cutoff. */
+  const int64_t now_us = ut_now_us();
+
   for (const std::string &name : names) {
     const auto stored = m_catalog.m_time_series_tables.find(name);
+
     const auto version = versions.find(name);
     if (stored == m_catalog.m_time_series_tables.end() &&
         version == versions.end()) {
@@ -3166,22 +3198,31 @@ bool storage::build_query_tables(const std::vector<std::string> &names,
     }
 
     query_table_t &table = snapshot.m_tables[name];
+    const db_table *source = find_table(name);
+    ut_a(source != nullptr);
+
+    const uint32_t retention =
+        source->m_retention_hours.value_or(m_options.m_retention_hours);
+    if (retention != 0) {
+      table.m_cutoff_us = now_us - static_cast<int64_t>(retention) * UT_HOUR_US;
+    }
+
     const schema_t *schema = nullptr;
     table.m_partition_duration_hours = m_catalog.m_partition_duration_hours;
+
     if (stored != m_catalog.m_time_series_tables.end()) {
       const storage_table_t &physical = stored->second;
       schema = &physical.m_schema;
+
       table.m_partition_duration_hours = physical.m_partition_duration_hours;
-      table.m_partitions.reserve(physical.m_partitions.size());
-      for (const auto &[hour, partition] : physical.m_partitions) {
-        table.m_partitions.push_back(partition);
-      }
+      const auto range = ranges.find(name);
+      storage_copy_partitions(
+          physical, range == ranges.end() ? query_range_t{} : range->second,
+          table);
     }
 
     schema_ref_t hot_schema;
     if (version != versions.end()) {
-      const db_table *source = find_table(name);
-      ut_a(source != nullptr);
       hot_schema = source->schema(version->second);
       ut_a(hot_schema != nullptr);
 
@@ -3194,19 +3235,6 @@ bool storage::build_query_tables(const std::vector<std::string> &names,
 
     ut_a(schema != nullptr);
     table.m_schema = *schema;
-  }
-
-  /* One fixed now gives every table in the query a consistent cutoff. */
-  const int64_t now_us = ut_now_us();
-
-  for (auto &[name, table] : snapshot.m_tables) {
-    const db_table *source = find_table(name);
-    ut_a(source != nullptr);
-    const uint32_t retention =
-        source->m_retention_hours.value_or(m_options.m_retention_hours);
-    if (retention != 0) {
-      table.m_cutoff_us = now_us - static_cast<int64_t>(retention) * UT_HOUR_US;
-    }
   }
 
   return (!versions.empty());
@@ -3251,6 +3279,7 @@ static bool storage_snapshot_lock(Lock &lock, const query_cancel *cancel) {
 /** Match the DuckDB transaction to a stable version of the PulseTen view. */
 db_status_t storage::take_snapshot(duckdb_connection conn,
                                    const std::vector<std::string> &names,
+                                   const query_ranges_t &ranges,
                                    memtable::snapshot_t &pin,
                                    query_snapshot_t &snapshot,
                                    const query_cancel *cancel) {
@@ -3262,8 +3291,10 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
     snapshot. An open flush transaction could otherwise be waiting to commit
     while FORCE CHECKPOINT holds DuckDB's transaction-start lock. */
     ut_unique_lock_t flush(m_flush_mutex, std::defer_lock);
+
     if (attempt == optimistic_attempts) {
       UT_DEBUG_SYNC("db.before_snapshot_flush_lock");
+
       if (!storage_snapshot_lock(flush, cancel)) {
         return (DB_INTERRUPTED);
       }
@@ -3281,6 +3312,7 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
     const uint64_t version = m_snapshot_version;
     if (!flush.owns_lock()) {
       lock.unlock();
+
       UT_DEBUG_SYNC("db.before_snapshot_transaction");
     }
 
@@ -3297,9 +3329,11 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
 
     if (!lock.owns_lock()) {
       UT_DEBUG_SYNC("db.after_snapshot_transaction");
+
       if (!storage_snapshot_lock(lock, cancel)) {
         return (DB_INTERRUPTED);
       }
+
       if (const db_status_t err = status(); !err.ok()) {
         return (err);
       }
@@ -3307,10 +3341,12 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
 
     if (version != m_snapshot_version) {
       lock.unlock();
+
       /* Retry on the same connection and keep the caller's table locks. */
       if (const db_status_t err = pt_duckdb_exec(conn, "ROLLBACK"); !err.ok()) {
         return (err);
       }
+
       continue;
     }
 
@@ -3329,7 +3365,7 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
     ut_ad(pin.m_flushed_seq == state.m_flushed_seq);
     UT_DEBUG_SYNC("db.after_snapshot_pin");
 
-    if (!build_query_tables(names, pin, snapshot)) {
+    if (!build_query_tables(names, ranges, pin, snapshot)) {
       m_memtable->release_snapshot(pin);
     }
 

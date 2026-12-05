@@ -211,7 +211,7 @@ class db final : private ut_noncopyable {
                           query_params_t params = {});
 
   /** Show DuckDB's plan for a SELECT, as a cursor would run it.
-  @param[out]  plan  plan text; empty on failure
+  @param[out]  plan  initially empty string for the plan text; empty on failure
   @return DB_SUCCESS or the error of planning or fetching the EXPLAIN */
   db_status_t explain(const std::string &sql, std::string &plan,
                       query_params_t params = {});

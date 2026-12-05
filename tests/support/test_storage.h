@@ -102,7 +102,7 @@ struct test_catalog_t {
   /** Destroy the catalog retained by this test guard. */
   ~test_catalog_t() {
     for (ingest_plan_t *plan : m_plans) {
-      delete plan;
+      ut_delete(plan);
     }
   }
 };
@@ -123,7 +123,10 @@ static inline storage_write_t prepare_catalog_write(
     test_catalog_t &cat, const char *table_name, const ingest_point_t *points,
     uint32_t n) {
   schema_ref_t &schema = cat.m_schemas[table_name];
-  ingest_plan_t *plan = new ingest_plan_t;
+
+  ingest_plan_t *plan = ut_new<ingest_plan_t>();
+  ut_a(plan != nullptr);
+
   cat.m_plans.push_back(plan);
   CHECK(plan_for(schema.get(), table_name, points, n, *plan).ok());
 

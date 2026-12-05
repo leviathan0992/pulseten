@@ -28,6 +28,7 @@
 #include "db.h"
 #include "ingest.h"
 #include "memtable.h"
+#include "pt_duckdb.h"
 #include "storage.h"
 #include "test_db.h"
 #include "test_db_access.h"
@@ -653,12 +654,63 @@ static void test_close_purges_stored_wal() {
   return;
 }
 
+/** A snapshot copies only the overlapping entries of a sparse directory. */
+static void test_snapshot_partitions() {
+  test_dir_t dir;
+  db *database = nullptr;
+  const auto options = daily_partition_options();
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+
+  ingest_field_t field = field_int("v", 1);
+  for (int hour : {-1, 0, 48}) {
+    ingest_point_t p = point(hour * UT_HOUR_US, nullptr, 0, &field, 1);
+    REQUIRE(database->write("cpu", 3, &p, 1).ok());
+  }
+  db::flush_info_t info;
+  REQUIRE(database->flush(info).ok());
+
+  storage &st = db_test_access::storage_handle(*database);
+  duckdb_connection conn = nullptr;
+  REQUIRE(duckdb_connect(st.database(), &conn) == DuckDBSuccess);
+  const auto check = [&](const query_ranges_t &ranges,
+                         const std::vector<int64_t> &expected) {
+    memtable::snapshot_t pin;
+    query_snapshot_t snapshot;
+    REQUIRE(
+        st.take_snapshot(conn, {"cpu"}, ranges, pin, snapshot, nullptr).ok());
+    const auto &table = snapshot.m_tables.at("cpu");
+    CHECK(!table.m_schema.m_columns.empty());
+    std::vector<int64_t> hours;
+    for (const auto &part : table.m_partitions) {
+      hours.push_back(part.m_start_hour);
+    }
+    CHECK(hours == expected);
+    st.release_snapshot(pin);
+    REQUIRE(pt_duckdb_exec(conn, "ROLLBACK").ok());
+  };
+  check({}, {-24, 0, 48});
+  check({{"cpu", {-1, -1}}}, {-24});
+  check({{"cpu", {-1, 0}}}, {-24, 0});
+  check({{"cpu", {UT_DAY_US, 2 * UT_DAY_US - 1}}}, {});
+  check({{"cpu", {0, -1}}}, {});
+  check({{"cpu", {2 * UT_DAY_US, INT64_MAX}}}, {48});
+
+  /* Keep expired partitions on disk while the snapshot applies retention. */
+  db_test_access::stop_flusher(*database);
+  REQUIRE(database->set_table_options("cpu", {24}).ok());
+  check({}, {});
+
+  duckdb_disconnect(&conn);
+  db_close(database);
+}
+
 /** Run flush ordering, snapshot and failure tests. */
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"cleanup_failure", test_cleanup_failure},
       {"close_purges_stored_wal", test_close_purges_stored_wal},
       {"flush_and_reopen", test_flush_and_reopen},
+      {"snapshot_partitions", test_snapshot_partitions},
       {"schema_across_flush", test_schema_across_flush},
       {"recover_short_prefix", test_recover_short_prefix},
       {"flush_failure", test_flush_failure},

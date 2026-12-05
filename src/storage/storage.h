@@ -173,6 +173,19 @@ struct storage_catalog_t {
   std::map<std::string, storage_table_t> m_time_series_tables;
 };
 
+/** Inclusive time range a query may read from a table.
+Empty when m_start_time_us > m_end_time_us. */
+struct query_range_t {
+  /** Earliest timestamp in microseconds, inclusive. */
+  int64_t m_start_time_us{INT64_MIN};
+
+  /** Latest timestamp in microseconds, inclusive. */
+  int64_t m_end_time_us{INT64_MAX};
+};
+
+/** Time ranges by normalized table name; an absent table is unbounded. */
+using query_ranges_t = std::map<std::string, query_range_t>;
+
 /** A table as one query sees it. */
 struct query_table_t {
   /** Fixed hours covered by this table's stored partitions. */
@@ -184,7 +197,7 @@ struct query_table_t {
   /** Logical columns visible in the snapshot. */
   schema_t m_schema;
 
-  /** Stored partitions. */
+  /** Stored partitions overlapping the visible query range. */
   std::vector<storage_partition_t> m_partitions;
 
   /** Pinned memtable interval; NULL if this table has no in-memory rows. */
@@ -355,7 +368,8 @@ class storage final : private ut_noncopyable {
     return (find_table_slot(name));
   }
 
-  /** Copy declared and initialized time-series table names. */
+  /** Copy declared and initialized time-series table names into an empty
+  set. */
   void collect_table_names(std::set<std::string> &names) const;
 
   /** Copy declared and initialized table metadata. */
@@ -391,6 +405,7 @@ class storage final : private ut_noncopyable {
   The caller owns the connection, transaction and pin on partial failure. */
   db_status_t take_snapshot(duckdb_connection conn,
                             const std::vector<std::string> &names,
+                            const query_ranges_t &ranges,
                             memtable::snapshot_t &pin,
                             query_snapshot_t &snapshot,
                             const query_cancel *cancel);
@@ -439,7 +454,7 @@ class storage final : private ut_noncopyable {
   Opens a separate connection; safe alongside storage work. */
   db_status_t sql_table_exists(const std::string &name, bool &exists);
 
-  /** Read SQL table and view names from main in one query during open.
+  /** Read SQL table and view names from main into an empty set during open.
   Uses the storage connection before background work and callers can run. */
   db_status_t read_sql_tables(std::set<std::string> &names);
 
@@ -598,6 +613,7 @@ class storage final : private ut_noncopyable {
   db_status_t reserve_write(write_context &w);
 
   /** Select a queue prefix within the group limit, always including its head.
+  The output vector must be empty.
   The write mutex must be held; queued writes keep the payloads alive.
   @return the sequence of the first record in the group */
   batch_seq_t build_write_group(std::vector<wal_record_t> &records);
@@ -659,6 +675,7 @@ class storage final : private ut_noncopyable {
   /** Read committed metadata and schema versions from a pinned snapshot.
   @return true if any query table retains a reference to the pin */
   bool build_query_tables(const std::vector<std::string> &names,
+                          const query_ranges_t &ranges,
                           const memtable::snapshot_t &pin,
                           query_snapshot_t &snapshot);
 

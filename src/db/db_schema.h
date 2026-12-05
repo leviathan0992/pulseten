@@ -106,6 +106,7 @@ struct schema_t {
 using schema_ref_t = std::shared_ptr<const schema_t>;
 
 /** Validate a table or column name and normalize it to lowercase.
+@param[out]  out  initially empty string for the normalized name
 @return DB_SUCCESS, or DB_INVALID_ARGUMENT if the name is empty, too long, not
   an identifier or reserved */
 db_status_t schema_normalize_name(const char *name, size_t len,
@@ -114,6 +115,7 @@ db_status_t schema_normalize_name(const char *name, size_t len,
 /** Validate a table name and normalize it to lowercase. Beyond the rules for
 column names, DuckDB's catalog prefixes are reserved, so that every table can
 be queried.
+@param[out]  out  initially empty string for the normalized table name
 @return DB_SUCCESS or DB_INVALID_ARGUMENT */
 db_status_t schema_normalize_table_name(const char *name, size_t len,
                                         std::string &out);

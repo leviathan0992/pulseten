@@ -133,9 +133,9 @@ static bool pt_duckdb_read_cell(duckdb_vector vector, duckdb_type type,
 
       return (true);
     case DUCKDB_TYPE_UBIGINT:
-      /* Keep the bit pattern: metadata stores UINT64_MAX as a sentinel
-      (wal_id before the first WAL file) and every sequence is unsigned; the
-      reader casts the value back to uint64_t. */
+      /* Keep the bit pattern: every metadata UBIGINT (sequences and the
+      random nonzero wal_id) is unsigned; the reader casts the value back to
+      uint64_t, so do not range-check here. */
       cell.m_integer = static_cast<int64_t>(static_cast<uint64_t *>(data)[row]);
 
       return (true);

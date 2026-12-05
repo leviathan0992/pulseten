@@ -161,7 +161,7 @@ static db_status_t model_read(db &database, model_ids_t &ids) {
   db_test_access::collect_schemas(database, schemas);
 
   for (int t = 0; t < MODEL_TABLES; ++t) {
-    ids[t].clear();
+    ut_a(ids[t].empty());
 
     bool exists = false;
 

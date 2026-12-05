@@ -734,7 +734,7 @@ static void ingest_put_column(std::string &out, const batch_column_t &col,
 
 /** Encode schema additions and batch values into a WAL payload. */
 void ingest_encode(const ingest_plan_t &plan, std::string &out) {
-  out.clear();
+  ut_a(out.empty());
 
   const batch_t &batch = plan.m_batch;
 

@@ -26,7 +26,6 @@
 #include <deque>
 #include <functional>
 #include <map>
-#include <new>
 #include <set>
 #include <string>
 #include <utility>
@@ -1388,7 +1387,7 @@ with duckdb_execute_pending() and frees it with duckdb_destroy_pending().
 static duckdb_pending_result query_wrap_pending(
     duckdb::unique_ptr<duckdb::QueryResult> result, bool streaming) {
   duckdb::PendingStatementWrapper *wrapper =
-      new (std::nothrow) duckdb::PendingStatementWrapper;
+      ut_new<duckdb::PendingStatementWrapper>();
   if (wrapper == nullptr) {
     return (nullptr);
   }
@@ -1457,8 +1456,8 @@ db_status_t query_statement::parse(duckdb_connection conn,
 /** Check the syntax tree, then collect its time ranges and table names. */
 db_status_t query_statement::analyze(query_ranges_t &ranges,
                                      std::vector<std::string> &tables) {
-  ranges.clear();
-  tables.clear();
+  ut_a(ranges.empty());
+  ut_a(tables.empty());
 
   duckdb::QueryNode &select = *query_syntax_trees(m_statements)[0]
                                    ->Cast<duckdb::SelectStatement>()
@@ -1468,6 +1467,7 @@ db_status_t query_statement::analyze(query_ranges_t &ranges,
     return (err);
   }
 
+  /* Collect candidate table names and infer their time ranges. */
   query_range_collector(m_params).collect(select, ranges, tables);
 
   return (DB_SUCCESS);
@@ -1895,17 +1895,20 @@ void query_range_collector::collect(duckdb::QueryNode &node,
                                     query_ranges_t &ranges,
                                     std::vector<std::string> &tables) {
   visit_node(node, nullptr);
+
+  /* Distinct candidate table names referenced by this query. */
   std::set<std::string> names;
 
   /* A table gets the smallest range covering every reference to its name;
   one reference without a range leaves the table unbounded. */
   std::set<std::string> unbounded;
+
   query_ranges_t found;
 
   for (size_t i = 0; i < m_table_refs.size(); ++i) {
     const duckdb::BaseTableRef *ref = m_table_refs[i];
-    std::string name;
 
+    std::string name;
     if (!query_time_series_name(ref->GetQualifiedName(), name)) {
       continue;
     }

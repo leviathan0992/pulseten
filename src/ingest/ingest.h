@@ -171,7 +171,7 @@ db_status_t ingest_plan(const schema_t *schema, const std::string *table_name,
                         const ingest_point_t *points, uint32_t n_points,
                         ingest_plan_t &plan);
 
-/** Encode a write plan as a WAL payload. */
+/** Encode a write plan as a WAL payload into an empty string. */
 void ingest_encode(const ingest_plan_t &plan, std::string &out);
 
 /** Decode a WAL payload and reset the plan to empty on failure.

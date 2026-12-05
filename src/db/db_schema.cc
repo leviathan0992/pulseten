@@ -37,7 +37,7 @@ static bool schema_is_digit(char c) {
 /** Validate an identifier and normalize ASCII letters to lowercase. */
 db_status_t schema_normalize_name(const char *name, size_t len,
                                   std::string &out) {
-  out.clear();
+  ut_a(out.empty());
 
   if (name == nullptr) {
     return (db_status_t(DB_INVALID_ARGUMENT, "name must not be NULL"));

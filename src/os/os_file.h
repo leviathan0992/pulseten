@@ -92,6 +92,7 @@ name. Unlike rename(), this never replaces an existing file.
 db_status_t os_file_rename_noreplace(const char *from, const char *to);
 
 /** List the names of the entries of a directory, without "." and "..".
+@param[out]  names  empty vector to receive the entries
 @return DB_SUCCESS or DB_IO_ERROR */
 db_status_t os_dir_list(const char *path, std::vector<std::string> &names);
 
@@ -103,6 +104,7 @@ os_file_t os_file_openat(os_file_t dir, const char *name, int flags);
 
 /** List an open directory through an independent stream, so every call starts
 at the first entry; "." and ".." are omitted.
+@param[out]  names  empty vector to receive the entries
 @return DB_SUCCESS or DB_IO_ERROR */
 db_status_t os_dir_list_open(os_file_t dir, std::vector<std::string> &names);
 
@@ -127,7 +129,8 @@ extern thread_local int (*os_test_dir_fullsync)(int);
 
 /** Resolve an existing directory to an absolute path, following symlinks.
 The returned path keeps later file operations independent of chdir().
-@param[out]  resolved  absolute path; empty on failure
+@param[out]  resolved  initially empty string for the absolute path;
+                      empty on failure
 @return DB_SUCCESS, DB_INVALID_ARGUMENT, DB_OUT_OF_MEMORY or DB_IO_ERROR */
 db_status_t os_dir_resolve(const char *path, std::string &resolved);
 

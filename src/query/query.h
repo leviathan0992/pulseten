@@ -62,19 +62,6 @@
 /** Most rows one fetch returns: one DuckDB vector. */
 #define QUERY_MAX_CHUNK_ROWS 2048
 
-/** Inclusive time range a query may read from a table.
-Empty when m_start_time_us > m_end_time_us. */
-struct query_range_t {
-  /** Earliest timestamp in microseconds, inclusive. */
-  int64_t m_start_time_us{INT64_MIN};
-
-  /** Latest timestamp in microseconds, inclusive. */
-  int64_t m_end_time_us{INT64_MAX};
-};
-
-/** Time ranges by normalized table name; an absent table is unbounded. */
-using query_ranges_t = std::map<std::string, query_range_t>;
-
 /** One value of a result. */
 struct query_value_t {
   /** The value is NULL; the members below are then unused. */
@@ -172,7 +159,8 @@ class query_statement final : private ut_noncopyable {
 
   /** Validate the SELECT and collect time ranges and base-table names.
   Candidates may include CTE names; the database locks only time-series sources.
-  REQUIRES: parse() succeeded and submit() was not called.
+  REQUIRES: parse() succeeded, submit() was not called, and both outputs
+  are empty.
   @return DB_SUCCESS, or DB_INVALID_ARGUMENT */
   db_status_t analyze(query_ranges_t &ranges, std::vector<std::string> &tables);
 

@@ -647,8 +647,8 @@ db_status_t db::open_cursor_low(const std::string &sql, bool explain,
 
     UT_DEBUG_SYNC("db.before_query_snapshot");
     if (const db_status_t err = m_storage->take_snapshot(
-            (*cursor)->m_connection, tables, (*cursor)->m_memtable_snapshot,
-            (*cursor)->m_snapshot, cancel);
+            (*cursor)->m_connection, tables, ranges,
+            (*cursor)->m_memtable_snapshot, (*cursor)->m_snapshot, cancel);
         !err.ok()) {
       return (err);
     }
@@ -702,7 +702,7 @@ db_status_t db_cursor::fetch(query_rows_t &rows) {
 /** Open a temporary cursor and collect DuckDB's query plan. */
 db_status_t db::explain(const std::string &sql, std::string &plan,
                         query_params_t params) {
-  plan.clear();
+  ut_a(plan.empty());
 
   db_cursor *cursor = nullptr;
 

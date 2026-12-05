@@ -534,6 +534,8 @@ std::string diff_run_t::predicate(const char *t, bool narrow) {
 /** Read a PulseTen result as text rows. */
 bool diff_run_t::run_pulseten(const std::string &sql, diff_rows_t &rows,
                               std::string &error) {
+  ut_a(rows.empty());
+
   test_query_t result;
   const db_status_t status = query_all(*m_db, sql, result);
   if (!status.ok()) {
@@ -541,8 +543,6 @@ bool diff_run_t::run_pulseten(const std::string &sql, diff_rows_t &rows,
 
     return (false);
   }
-
-  rows.clear();
 
   for (const std::vector<query_value_t> &row : result.m_rows) {
     std::vector<std::string> text;
@@ -560,6 +560,8 @@ bool diff_run_t::run_pulseten(const std::string &sql, diff_rows_t &rows,
 /** Read a reference result as text rows. */
 bool diff_run_t::run_reference(const std::string &sql, diff_rows_t &rows,
                                std::string &error) {
+  ut_a(rows.empty());
+
   duckdb_result result;
   if (duckdb_query(m_ref_conn, sql.c_str(), &result) != DuckDBSuccess) {
     error = std::string("reference: ") + duckdb_result_error(&result);
@@ -567,8 +569,6 @@ bool diff_run_t::run_reference(const std::string &sql, diff_rows_t &rows,
 
     return (false);
   }
-
-  rows.clear();
 
   const idx_t columns = duckdb_column_count(&result);
   const idx_t count = duckdb_row_count(&result);

@@ -395,63 +395,51 @@ bool query_column_reader::read(void *data, uint64_t *validity, idx_t row,
       out.m_boolean = static_cast<bool *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_TINYINT:
       out.m_integer = static_cast<int8_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_SMALLINT:
       out.m_integer = static_cast<int16_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_INTEGER:
       out.m_integer = static_cast<int32_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_BIGINT:
       out.m_integer = static_cast<int64_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_UTINYINT:
       out.m_integer = static_cast<uint8_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_USMALLINT:
       out.m_integer = static_cast<uint16_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_UINTEGER:
       out.m_integer = static_cast<uint32_t *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_UBIGINT: {
       const uint64_t u = static_cast<uint64_t *>(data)[row];
       out.m_integer = static_cast<int64_t>(u);
 
       return (u <= static_cast<uint64_t>(INT64_MAX));
     }
-
     case DUCKDB_TYPE_HUGEINT:
       return (query_hugeint_to_bigint(static_cast<duckdb_hugeint *>(data)[row],
                                       out.m_integer));
-
     case DUCKDB_TYPE_FLOAT:
       out.m_double = static_cast<float *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_DOUBLE:
       out.m_double = static_cast<double *>(data)[row];
 
       return (true);
-
     case DUCKDB_TYPE_DECIMAL: {
       double unscaled = 0;
 
@@ -482,12 +470,10 @@ bool query_column_reader::read(void *data, uint64_t *validity, idx_t row,
 
       return (true);
     }
-
     case DUCKDB_TYPE_TIMESTAMP:
       out.m_integer = static_cast<duckdb_timestamp *>(data)[row].micros;
 
       return (true);
-
     case DUCKDB_TYPE_DATE: {
       const duckdb_date date = static_cast<duckdb_date *>(data)[row];
       if (!duckdb_is_finite_date(date)) {
@@ -505,14 +491,12 @@ bool query_column_reader::read(void *data, uint64_t *validity, idx_t row,
 
       return (true);
     }
-
     case DUCKDB_TYPE_VARCHAR: {
       duckdb_string_t *s = &static_cast<duckdb_string_t *>(data)[row];
       out.m_string.assign(duckdb_string_t_data(s), duckdb_string_t_length(*s));
 
       return (true);
     }
-
     default:
       return (false);
   }
