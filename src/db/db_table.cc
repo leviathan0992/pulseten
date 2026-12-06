@@ -205,7 +205,12 @@ void db_table::register_schema(schema_ref_t schema) {
 void db_table::publish_latest_schema() {
   std::lock_guard<std::mutex> lock(m_schema_mutex);
   ut_a(!m_versions.empty());
-  std::atomic_store(&m_latest_schema, m_versions.rbegin()->second);
+  store_latest_schema(m_versions.rbegin()->second);
+}
+
+void db_table::store_latest_schema(schema_ref_t schema) {
+  ut_lock_guard_t lock(m_latest_schema_mutex);
+  m_latest_schema.swap(schema);
 }
 
 /** Retain a schema version, or return NULL if it is unknown. */

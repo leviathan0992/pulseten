@@ -14,16 +14,17 @@
 
 #include "storage.h"
 
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <csignal>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
-
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "db_schema.h"
 #include "ingest.h"
@@ -34,6 +35,7 @@
 #include "test_storage_access.h"
 #include "test_util.h"
 #include "ut.h"
+#include "wal.h"
 
 /** Execute a query and read its single integer result.
 @return the single integer a query returns, or -1 */
@@ -156,10 +158,146 @@ static void test_open_foreign_database() {
             .ok());
   CHECK(rows.size() == 1 && rows[0][0].m_integer == 1);
 
+  /* A catalog name alone does not identify the file. */
+  REQUIRE(
+      pt_duckdb_exec(connection, "ALTER TABLE user_table RENAME TO _pt_tables")
+          .ok());
   duckdb_disconnect(&connection);
   duckdb_close(&native);
+  CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_ERROR);
+  CHECK(st == nullptr);
+
+  /* WAL-shaped directories and symlinks do not identify a PulseTen file. */
+  const std::string candidate = dir.file(wal_file_name(1).c_str());
+  REQUIRE(os_dir_create(candidate.c_str()).ok());
+  CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_ERROR);
+  REQUIRE(rmdir(candidate.c_str()) == 0);
+  const std::string incomplete = candidate + ".init";
+  REQUIRE(symlink(path.c_str(), incomplete.c_str()) == 0);
+  CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_ERROR);
+  REQUIRE(unlink(incomplete.c_str()) == 0);
+
+  /* A surviving PulseTen WAL identifies a database that lost its catalog. */
+  wal *log = nullptr;
+  REQUIRE(wal::create(dir.m_path, &log).ok());
+  REQUIRE(wal::destroy(log).ok());
+  CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+  CHECK(st == nullptr);
 
   return;
+}
+
+/** Foreign objects must survive Open without gaining a PulseTen catalog. */
+static void test_foreign_catalog_objects() {
+  for (const char *sql :
+       {"CREATE VIEW _pt_t1_p0 AS SELECT 1 AS v",
+        "CREATE TABLE _pt_columns (notes VARCHAR)",
+        "CREATE TABLE _pt_tables (notes VARCHAR); "
+        "CREATE TABLE _pt_partitions (notes VARCHAR)",
+        "CREATE TABLE _pt_t1_p0 (notes VARCHAR)",
+        "CREATE TABLE _pt_t1_p0 (c0 TIMESTAMP)",
+        "CREATE TABLE _pt_t1_p0 (c0 BIGINT, c1 BIGINT)",
+        "CREATE TABLE _pt_t1_p0 (c0 TIMESTAMP NOT NULL, c1 BIGINT)",
+        "CREATE TABLE _pt_t1_p0 (c0 TIMESTAMP, notes VARCHAR)",
+        "CREATE TABLE _pt_t1_p0 (c0 TIMESTAMP, c1 INTEGER)",
+        "CREATE TABLE _pt_t1_p0 (c0 TIMESTAMP, c1 BIGINT GENERATED ALWAYS AS "
+        "(1))",
+        "CREATE TABLE _pt_t18446744073709551616_p0 (c0 TIMESTAMP, c1 BIGINT)",
+        "CREATE TABLE _pt_t1_n9223372036854775809 (c0 TIMESTAMP, c1 BIGINT)",
+        "CREATE TABLE _pt_t1_p999999999 (c0 TIMESTAMP, c1 BIGINT)",
+        "CREATE TABLE _pt_t01_p0 (c0 TIMESTAMP, c1 BIGINT)",
+        "CREATE SCHEMA telemetry; CREATE TABLE telemetry.readings (v BIGINT)",
+        "CREATE SCHEMA telemetry",
+        "CREATE SEQUENCE reading_id",
+        "CREATE TYPE reading AS ENUM ('ok')",
+        "CREATE MACRO sample() AS 1",
+        "CREATE MACRO samples() AS TABLE SELECT 1 AS v"}) {
+    test_dir_t dir;
+    const std::string path = dir.file(STORAGE_FILE_NAME);
+    duckdb_database native = nullptr;
+    duckdb_connection conn = nullptr;
+    REQUIRE(duckdb_open(path.c_str(), &native) == DuckDBSuccess);
+    REQUIRE(duckdb_connect(native, &conn) == DuckDBSuccess);
+    REQUIRE(pt_duckdb_exec(conn, sql).ok());
+    duckdb_disconnect(&conn);
+    duckdb_close(&native);
+
+    storage *st = nullptr;
+    CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_ERROR);
+    storage::destroy(st);
+
+    REQUIRE(duckdb_open(path.c_str(), &native) == DuckDBSuccess);
+    REQUIRE(duckdb_connect(native, &conn) == DuckDBSuccess);
+    int64_t n = -1;
+    REQUIRE(pt_duckdb_query_integer(conn,
+                                    "SELECT count(*) FROM duckdb_tables() "
+                                    "WHERE table_name = '_pt_state'",
+                                    n)
+                .ok());
+    CHECK_EQ(n, 0);
+    duckdb_disconnect(&conn);
+    duckdb_close(&native);
+  }
+}
+
+/** Internal catalog reads must resolve the built-in even when a macro shadows
+ * it. */
+static void test_catalog_with_current_database_macro() {
+  for (const char *sql : {"CREATE MACRO current_database() AS 'archive'",
+                          "CREATE MACRO current_database(x) AS x"}) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), "CREATE TABLE readings (v BIGINT)")
+                .ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    storage::destroy(st);
+
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    std::set<std::string> names;
+    CHECK(st->read_sql_tables(names).ok());
+    CHECK(names.count("readings") == 1);
+    bool exists = false;
+    CHECK(st->sql_table_exists("readings", exists).ok());
+    CHECK(exists);
+    storage::destroy(st);
+  }
+}
+
+/** A surviving catalog or partition table identifies a damaged store. */
+static void test_missing_catalog_state() {
+  for (const char *sql :
+       {"DROP TABLE _pt_state",
+        "DROP TABLE _pt_state; DROP TABLE _pt_columns; DROP TABLE "
+        "_pt_partitions"}) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    storage::destroy(st);
+
+    CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+    CHECK(st == nullptr);
+    storage::destroy(st);
+  }
+
+  /* Leave only the physical partition created by a write. */
+  test_dir_t dir;
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  test_catalog_t cat;
+  ingest_field_t f = field_int("v", 1);
+  ingest_point_t p = point(-1, nullptr, 0, &f, 1);
+  storage_write_t w = prepare_catalog_write(cat, "m", &p, 1);
+  REQUIRE(test_storage_append(*st, 0, &w, 1).ok());
+  REQUIRE(pt_duckdb_exec(st->connection(),
+                         "DROP TABLE _pt_state; DROP TABLE _pt_tables; "
+                         "DROP TABLE _pt_columns; DROP TABLE _pt_partitions")
+              .ok());
+  storage::destroy(st);
+  CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+  CHECK(st == nullptr);
+  storage::destroy(st);
 }
 
 /** Sessions leave connections open; stores support repeated close and partial
@@ -265,6 +403,36 @@ static void test_pt_duckdb_exec() {
   return;
 }
 
+/** Scalar integer reads reject strings and preserve unsigned metadata bits. */
+static void test_pt_duckdb_query_integer() {
+  test_dir_t dir;
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+
+  const duckdb_connection conn = st->connection();
+  int64_t value = 0;
+  CHECK(pt_duckdb_query_integer(conn, "SELECT 42", value).ok());
+  CHECK_EQ(value, 42);
+  CHECK(pt_duckdb_query_integer(conn, "SELECT true", value).ok());
+  CHECK_EQ(value, 1);
+  CHECK(pt_duckdb_query_integer(conn, "SELECT 18446744073709551615::UBIGINT",
+                                value)
+            .ok());
+  CHECK_EQ(static_cast<uint64_t>(value), UINT64_MAX);
+
+  for (const char *sql : {"SELECT '42'", "SELECT ''", "SELECT NULL::BIGINT",
+                          "SELECT 1 WHERE false", "SELECT 1, 2",
+                          "SELECT i FROM range(2) AS t(i)"}) {
+    value = 17;
+    CHECK(pt_duckdb_query_integer(conn, sql, value).code() == DB_CORRUPTION);
+    CHECK_EQ(value, 17);
+  }
+
+  storage::destroy(st);
+
+  return;
+}
+
 /** An unknown format is rejected without initializing a replacement store. */
 static void test_unknown_format() {
   test_dir_t dir;
@@ -275,7 +443,10 @@ static void test_unknown_format() {
             .ok());
 
   storage::destroy(st);
-  CHECK(storage::open(dir.m_path, 24, &st).code() == DB_CORRUPTION);
+  const db_status_t err = storage::open(dir.m_path, 24, &st);
+  CHECK(err.code() == DB_CORRUPTION);
+  CHECK(err.message().find("unsupported format 4294967295") !=
+        std::string::npos);
   CHECK(st == nullptr);
 
   duckdb_database native = nullptr;
@@ -290,6 +461,101 @@ static void test_unknown_format() {
 
   duckdb_disconnect(&connection);
   duckdb_close(&native);
+}
+
+/** A newer format is reported as such even when its catalog layout differs. */
+static void test_newer_format_layout() {
+  for (const char *sql : {
+           "ALTER TABLE _pt_state ADD COLUMN future UBIGINT",
+           "ALTER TABLE _pt_columns ADD COLUMN future UBIGINT",
+           "DROP TABLE _pt_tables; DROP TABLE _pt_columns; "
+           "DROP TABLE _pt_partitions; "
+           "ALTER TABLE _pt_state DROP COLUMN wal_id",
+       }) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), "UPDATE _pt_state SET format = 2")
+                .ok());
+    storage::destroy(st);
+
+    const db_status_t err = storage::open(dir.m_path, 24, &st);
+    CHECK_EQ(err.code(), DB_CORRUPTION);
+    CHECK(err.message().find("unsupported format 2") != std::string::npos);
+    CHECK(st == nullptr);
+    storage::destroy(st);
+  }
+}
+
+/** Wrong catalog types are rejected even for NULLs and empty tables. */
+static void test_catalog_column_types() {
+  for (const char *sql : {
+           "ALTER TABLE _pt_state ALTER flushed_seq TYPE BIGINT",
+           "ALTER TABLE _pt_columns ALTER kind TYPE BOOLEAN",
+           "ALTER TABLE _pt_partitions ALTER n_cols TYPE BIGINT",
+           "ALTER TABLE _pt_tables ALTER retention_hours TYPE BOOLEAN",
+           "UPDATE _pt_tables SET retention_hours = 24; "
+           "ALTER TABLE _pt_tables ALTER retention_hours TYPE BOOLEAN",
+       }) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    test_storage_declare(*st, {{"metrics", 24}});
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    storage::destroy(st);
+
+    CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+    CHECK(st == nullptr);
+    storage::destroy(st);
+  }
+}
+
+/** Open checks catalog nullability even when the affected table is empty. */
+static void test_catalog_column_nullability() {
+  for (const char *sql :
+       {"ALTER TABLE _pt_tables ALTER retention_hours SET NOT NULL",
+        "ALTER TABLE _pt_columns ALTER kind DROP NOT NULL"}) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    storage::destroy(st);
+
+    CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+    CHECK(st == nullptr);
+    storage::destroy(st);
+  }
+}
+
+/** Generated columns are valid in user tables but break positional catalog
+inserts. */
+static void test_catalog_generated_column() {
+  test_dir_t dir;
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  REQUIRE(pt_duckdb_exec(st->connection(),
+                         "CREATE TABLE readings (v BIGINT, "
+                         "doubled BIGINT GENERATED ALWAYS AS (v * 2))")
+              .ok());
+  storage::destroy(st);
+
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  REQUIRE(pt_duckdb_exec(st->connection(),
+                         "CREATE OR REPLACE TABLE _pt_tables ("
+                         "table_id UBIGINT PRIMARY KEY, "
+                         "name VARCHAR NOT NULL UNIQUE, "
+                         "partition_duration_hours UINTEGER NOT NULL, "
+                         "retention_hours UINTEGER GENERATED ALWAYS AS "
+                         "(NULL::UINTEGER))")
+              .ok());
+  storage::destroy(st);
+
+  const db_status_t err = storage::open(dir.m_path, 24, &st);
+  CHECK_EQ(err.code(), DB_CORRUPTION);
+  CHECK(err.message().find("_pt_tables.retention_hours") != std::string::npos);
+  CHECK(st == nullptr);
+  storage::destroy(st);
 }
 
 /** Invalid metadata is rejected before the next write can use table id zero. */
@@ -1212,6 +1478,35 @@ static void test_mixed_span_expiry() {
   storage::destroy(st);
 }
 
+/** A partition must accept a value for each column in its logical schema. */
+static void test_partition_column_layout() {
+  for (const char *sql : {
+           "ALTER TABLE _pt_t1_p0 ALTER c1 SET NOT NULL",
+           "CREATE OR REPLACE TABLE _pt_t1_p0 (c0 TIMESTAMP, "
+           "c1 BIGINT GENERATED ALWAYS AS (1), "
+           "CHECK (c0 >= TIMESTAMP '1970-01-01' AND "
+           "c0 < TIMESTAMP '1970-01-02')); "
+           "INSERT INTO _pt_t1_p0 (c0) VALUES "
+           "(TIMESTAMP '1970-01-01')",
+       }) {
+    test_dir_t dir;
+    storage *st = nullptr;
+    REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+
+    test_catalog_t cat;
+    ingest_field_t f = field_int("v", 1);
+    ingest_point_t p = point(0, nullptr, 0, &f, 1);
+    storage_write_t w = prepare_catalog_write(cat, "m", &p, 1);
+    REQUIRE(test_storage_append(*st, 0, &w, 1).ok());
+    REQUIRE(pt_duckdb_exec(st->connection(), sql).ok());
+    storage::destroy(st);
+
+    CHECK_EQ(storage::open(dir.m_path, 24, &st).code(), DB_CORRUPTION);
+    CHECK(st == nullptr);
+    storage::destroy(st);
+  }
+}
+
 /** Reject missing schemas, invalid durations and untrusted partition keys. */
 static void test_hour_catalog_corruption() {
   for (const char *sql :
@@ -1246,14 +1541,24 @@ int main(int argc, char **argv) {
       {"mixed_span_expiry", test_mixed_span_expiry},
       {"declared_table", test_declared_table},
       {"hour_catalog_corruption", test_hour_catalog_corruption},
+      {"partition_column_layout", test_partition_column_layout},
       {"catalog_delta", test_catalog_delta},
       {"open_foreign_database", test_open_foreign_database},
+      {"foreign_catalog_objects", test_foreign_catalog_objects},
+      {"catalog_with_current_database_macro",
+       test_catalog_with_current_database_macro},
+      {"missing_catalog_state", test_missing_catalog_state},
       {"duckdb_ownership", test_duckdb_ownership},
       {"memory_budget", test_memory_budget},
       {"threads", test_threads},
       {"pt_duckdb_exec", test_pt_duckdb_exec},
+      {"pt_duckdb_query_integer", test_pt_duckdb_query_integer},
 
       {"unknown_format", test_unknown_format},
+      {"newer_format_layout", test_newer_format_layout},
+      {"catalog_column_types", test_catalog_column_types},
+      {"catalog_column_nullability", test_catalog_column_nullability},
+      {"catalog_generated_column", test_catalog_generated_column},
       {"zero_table_id", test_zero_table_id},
       {"invalid_stored_schemas", test_invalid_stored_schemas},
       {"table_id_exhaustion", test_table_id_exhaustion},

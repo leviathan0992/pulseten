@@ -11,6 +11,8 @@
 
 #include "wal.h"
 
+#include <sys/stat.h>
+
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -18,8 +20,6 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
-
-#include <sys/stat.h>
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 extern "C" void wal_fuzz_boundary_tests();

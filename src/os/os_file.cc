@@ -11,14 +11,6 @@
 
 #include "os_file.h"
 
-#include <cerrno>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <system_error>
-#include <vector>
-
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -26,6 +18,14 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <system_error>
+#include <vector>
 
 #include "ut.h"
 
@@ -243,6 +243,24 @@ db_status_t os_file_try_lock(os_file_t file) {
   }
 
   return (os_error(errno));
+}
+
+/** Inspect the directory entry itself, without following a symbolic link. */
+db_status_t os_file_is_regular(const char *path, bool &regular) {
+  struct stat info{};
+  int ret;
+  do {
+    ret = lstat(path, &info);
+  } while (ret != 0 && errno == EINTR);
+
+  if (ret != 0) {
+    return (os_error(errno).with_context("cannot inspect file '" +
+                                         std::string(path) + "'"));
+  }
+
+  regular = S_ISREG(info.st_mode);
+
+  return (DB_SUCCESS);
 }
 
 /** Remove a file, accepting an already absent path. */

@@ -76,6 +76,8 @@
 #ifndef storage_h
 #define storage_h
 
+#include <pthread.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -90,7 +92,6 @@
 #include <vector>
 
 #include <duckdb.h>
-#include <pthread.h>
 
 #include "db_batch.h"
 #include "db_schema.h"
@@ -102,6 +103,11 @@
 #include "wal.h"
 
 struct ingest_point_t;
+struct storage_physical_column_t;
+
+/** Physical columns of each table in position order, keyed by table name. */
+using storage_physical_columns_t =
+    std::map<std::string, std::vector<storage_physical_column_t>>;
 
 /** Name of the storage file in the database directory. */
 #define STORAGE_FILE_NAME "_pt_.duckdb"
@@ -725,15 +731,10 @@ class storage final : private ut_noncopyable {
 
   /** Load the catalog from the internal tables and validate physical objects.
   @return DB_SUCCESS, DB_CORRUPTION or DB_ERROR */
-  db_status_t load_catalog();
+  db_status_t load_catalog(const storage_physical_columns_t &phys_cols);
 
   /** Create internal tables and initial state in one transaction. */
   db_status_t create_catalog(uint32_t partition_duration_hours);
-
-  /** Read partition metadata and validate the physical tables.
-  @return DB_SUCCESS, a query error, or DB_CORRUPTION */
-  db_status_t load_partitions(
-      const storage_catalog_reader::table_index_t &tables);
 
   /** Validate SQL table names and reject missing or unknown internal
   objects.

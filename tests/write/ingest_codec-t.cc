@@ -14,16 +14,16 @@
 
 #include "ingest.h"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <signal.h>
 #include <string>
 #include <vector>
-
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "db_batch.h"
 #include "db_schema.h"

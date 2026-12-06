@@ -22,15 +22,14 @@
 
 #include "pulseten.h"
 
+#include <ftw.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-#include <ftw.h>
-#include <pthread.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures = 0;
@@ -1876,6 +1875,30 @@ static void test_create_table(void) {
                "TABLE_NOT_INITIALIZED") == 0);
 }
 
+/** User SQL names must not shadow catalog queries of Open and Create. */
+static void test_catalog_sql_names(void) {
+  pulseten_db_t *db = open_db("catalog-sql-names");
+  CHECK(pulseten_exec(db, "CREATE MACRO translate(x) AS x") == PULSETEN_OK);
+  CHECK(pulseten_exec(db, "CREATE VIEW Readings AS SELECT 1 AS v") ==
+        PULSETEN_OK);
+  CHECK(pulseten_create_table(db, "readings", NULL) ==
+        PULSETEN_INVALID_ARGUMENT);
+  CHECK(pulseten_create_table(db, "metrics", NULL) == PULSETEN_OK);
+  CHECK(pulseten_exec(db, "CREATE TABLE duckdb_columns(v INT)") == PULSETEN_OK);
+  CHECK(pulseten_exec(db, "CREATE TABLE duckdb_views(v INT)") == PULSETEN_OK);
+  pulseten_close(db);
+
+  db = open_db("catalog-sql-names");
+  if (db != NULL) {
+    CHECK(pulseten_create_table(db, "duckdb_columns", NULL) ==
+          PULSETEN_INVALID_ARGUMENT);
+    CHECK(pulseten_create_table(db, "readings", NULL) ==
+          PULSETEN_INVALID_ARGUMENT);
+    CHECK(pulseten_create_table(db, "sensors", NULL) == PULSETEN_OK);
+    pulseten_close(db);
+  }
+}
+
 /** Public Drop waits for readers, deletes data and permits a different
 schema. */
 static void test_drop_table(void) {
@@ -2099,6 +2122,7 @@ int main(void) {
   test_future_skew();
   test_table_options();
   test_create_table();
+  test_catalog_sql_names();
   test_drop_table();
   test_drop_database();
   test_limits();

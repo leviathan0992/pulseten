@@ -16,13 +16,13 @@
 #ifndef test_fixture_h
 #define test_fixture_h
 
+#include <dirent.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-
-#include <dirent.h>
-#include <unistd.h>
 
 /** Remove a directory and the files in it. */
 static inline void test_remove_dir(const char *path) {

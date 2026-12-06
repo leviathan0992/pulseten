@@ -18,6 +18,8 @@
  *-------------------------------------------------------------------------
  */
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -27,8 +29,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <unistd.h>
 
 #include "db.h"
 #include "db_directory.h"

@@ -81,6 +81,10 @@ the same file, in this or another process, cannot take it.
 @return DB_SUCCESS, DB_LOCKED if held elsewhere, or DB_IO_ERROR */
 db_status_t os_file_try_lock(os_file_t file);
 
+/** Check whether a directory entry is a regular file without following links.
+@return DB_SUCCESS or DB_IO_ERROR if the entry cannot be inspected */
+db_status_t os_file_is_regular(const char *path, bool &regular);
+
 /** Remove a file; a missing file is not an error.
 @return DB_SUCCESS or DB_IO_ERROR */
 db_status_t os_file_delete_if_exists(const char *path);

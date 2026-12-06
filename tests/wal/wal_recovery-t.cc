@@ -17,14 +17,14 @@
 
 #include "wal.h"
 
+#include <fcntl.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
-
-#include <fcntl.h>
-#include <sys/types.h>
-#include <unistd.h>
 
 #include "os_file.h"
 #include "test_fixture.h"

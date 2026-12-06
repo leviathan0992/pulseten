@@ -41,7 +41,8 @@ static inline db_status_t test_storage_query_int(storage &st,
     return (err);
   }
 
-  if (rows.size() != 1 || rows[0].size() != 1 || rows[0][0].m_is_null) {
+  if (rows.size() != 1 || rows[0].size() != 1 ||
+      rows[0][0].m_kind != pt_duckdb_cell_t::kind_t::INTEGER) {
     return (DB_ERROR);
   }
 

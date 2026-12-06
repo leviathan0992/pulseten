@@ -14,6 +14,10 @@
 
 #include "wal.h"
 
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -21,10 +25,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "os_file.h"
 #include "test_fixture.h"

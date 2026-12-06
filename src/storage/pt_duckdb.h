@@ -74,8 +74,20 @@ class pt_duckdb_session final : private ut_noncopyable {
 
 /** One value of a query result. */
 struct pt_duckdb_cell_t {
-  /** The value is NULL; the members below are then unused. */
-  bool m_is_null{true};
+  /** Which member holds the value. */
+  enum class kind_t {
+    /** A SQL NULL; neither member is set. */
+    NULL_VALUE,
+
+    /** An integer or boolean, in m_integer. */
+    INTEGER,
+
+    /** A VARCHAR, in m_string. */
+    STRING
+  };
+
+  /** Selects the decoded value, or NULL_VALUE for a SQL NULL. */
+  kind_t m_kind{kind_t::NULL_VALUE};
 
   /** Integer and boolean results. */
   int64_t m_integer{0};
@@ -100,11 +112,9 @@ UBIGINT and VARCHAR.
 db_status_t pt_duckdb_exec(duckdb_connection conn, const std::string &sql,
                            pt_duckdb_rows_t &rows);
 
-/** Run a query whose result is exactly one non-NULL value of a type accepted
-by pt_duckdb_exec(): BOOLEAN, UTINYINT, INTEGER, UINTEGER, BIGINT, UBIGINT or
-VARCHAR. Other integer types, such as HUGEINT, and DECIMAL are unsupported.
-@return DB_SUCCESS, a failure of pt_duckdb_exec(), or DB_CORRUPTION when the
-  result is not one non-NULL value of an accepted type */
+/** Read exactly one non-NULL BOOLEAN, UTINYINT, INTEGER, UINTEGER, BIGINT or
+UBIGINT. UBIGINT retains its bit pattern in the signed output.
+@return DB_SUCCESS, a query error, or DB_CORRUPTION for an unexpected result */
 db_status_t pt_duckdb_query_integer(duckdb_connection conn,
                                     const std::string &sql, int64_t &value);
 

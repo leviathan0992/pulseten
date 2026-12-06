@@ -23,8 +23,9 @@
  *  10. memtable::m_mutex
  *
  * Leaf mutexes do not enclose waits for the locks above:
- * query_cancel::m_mutex, query_registry::m_mutex and the internal mutexes
- * of ut_event_t and ut_rwlock.
+ * query_cancel::m_mutex, query_registry::m_mutex,
+ * db_table::m_latest_schema_mutex and the internal mutexes of ut_event_t and
+ * ut_rwlock.
  *
  *-------------------------------------------------------------------------
  */

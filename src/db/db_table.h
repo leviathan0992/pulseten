@@ -73,7 +73,11 @@ class db_table final : private ut_noncopyable {
  public:
   /** Retain the current immutable time-series schema.
   @return the schema, or NULL before its columns are initialized */
-  schema_ref_t schema() const { return (std::atomic_load(&m_latest_schema)); }
+  schema_ref_t schema() const {
+    ut_lock_guard_t lock(m_latest_schema_mutex);
+
+    return (m_latest_schema);
+  }
 
   /** Check whether this slot names a declared or initialized table. */
   bool exists() const { return (m_declared.load() || schema() != nullptr); }
@@ -112,6 +116,10 @@ class db_table final : private ut_noncopyable {
   Schema writers hold table X through publication; recovery runs alone. */
   void publish_latest_schema();
 
+  /** Replace the latest published schema. The replaced one is released after
+  m_latest_schema_mutex, when the parameter is destroyed. */
+  void store_latest_schema(schema_ref_t schema);
+
   /* ================= Table operation serialization ================== */
 
   /** Serializes operations and schema changes; acquired before write and
@@ -127,9 +135,13 @@ class db_table final : private ut_noncopyable {
   remain valid after the table is dropped. */
   std::map<schema_version_t, schema_ref_t> m_versions;
 
-  /* ================== Atomically published schema =================== */
+  /* ======================== Published schema ======================== */
 
-  /** Latest published schema. Readers use atomic_load without a table lock. */
+  /** Guards m_latest_schema only. A leaf: held just to copy or swap it, since
+  libc++ has no std::atomic<std::shared_ptr>. */
+  mutable ut_mutex_t m_latest_schema_mutex;
+
+  /** Latest published schema. Readers copy it without a table lock. */
   schema_ref_t m_latest_schema;
 
   /** Publish a new incarnation only after clearing the previous table state. */

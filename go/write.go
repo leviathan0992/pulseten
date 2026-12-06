@@ -154,9 +154,14 @@ type arena struct {
 	m_used_bytes uintptr
 }
 
+// alignArena rounds a size up to the alignment of the C input types.
+func alignArena(n uint64) uint64 {
+	return (n + 7) &^ 7
+}
+
 // alloc hands out n bytes aligned for any C type.
 func (a *arena) alloc(n uintptr) unsafe.Pointer {
-	a.m_used_bytes = (a.m_used_bytes + 7) &^ 7
+	a.m_used_bytes = uintptr(alignArena(uint64(a.m_used_bytes)))
 	p := unsafe.Add(a.m_base, a.m_used_bytes)
 	a.m_used_bytes += n
 
@@ -192,13 +197,76 @@ func (a *arena) storeValue(u unsafe.Pointer, v *inputValue) {
 	}
 }
 
-// writeArenaSize rejects inputs that cannot fit before allocating or copying
-// their C representation. Schema-dependent validation remains in ingest.
-func writeArenaSize(points []Point) (uintptr, error) {
+// writeLayout describes the C allocation for a single Write.
+type writeLayout struct {
+	// m_bytes includes alignment for each allocation.
+	m_bytes uintptr
+
+	// m_names holds one C copy per distinct column name, filled by fillPoints.
+	m_names map[string]*C.char
+
+	// m_tags holds one C array per distinct Go tag slice.
+	m_tags map[tagsKey]plannedTags
+}
+
+// fieldNameCache remembers the tag or field names last seen at each position.
+// Points usually repeat their columns, so most names skip the map lookup.
+type fieldNameCache struct {
+	// m_names is the name last seen at each position.
+	m_names []string
+
+	// m_ptrs is the C copy of each name in m_names; nil while planning.
+	m_ptrs []*C.char
+}
+
+// lookup returns the C name cached for name at position f.
+func (c *fieldNameCache) lookup(f int, name string) (*C.char, bool) {
+	if f < len(c.m_names) && c.m_names[f] == name {
+		return c.m_ptrs[f], true
+	}
+
+	return nil, false
+}
+
+// store caches name and its C copy at position f.
+// REQUIRES: f <= len(c.m_names)
+func (c *fieldNameCache) store(f int, name string, ptr *C.char) {
+	if f < len(c.m_names) {
+		c.m_names[f], c.m_ptrs[f] = name, ptr
+
+		return
+	}
+
+	c.m_names = append(c.m_names, name)
+	c.m_ptrs = append(c.m_ptrs, ptr)
+}
+
+// plannedTags is the plan for one distinct tag slice: its value bytes and,
+// once filled, its C array.
+type plannedTags struct {
+	// m_value_bytes counts toward the logical batch limit for every point.
+	m_value_bytes uint64
+
+	// m_array is set when the tags are first copied into the arena.
+	m_array *C.pulseten_tag_t
+}
+
+// reserveName counts the space for a column name on its first use.
+func (layout *writeLayout) reserveName(name string) uint64 {
+	if _, ok := layout.m_names[name]; ok {
+		return 0
+	}
+	layout.m_names[name] = nil
+
+	return alignArena(uint64(len(name)))
+}
+
+// planWrite validates the logical batch and sizes its shared C representation.
+func planWrite(points []Point) (*writeLayout, error) {
 	// The C counts are 32-bit; larger ones would wrap around before the
 	// library could reject them.
 	if len(points) > MaxPoints {
-		return 0, &Error{
+		return nil, &Error{
 			Code: CodeLimitExceeded,
 			Msg:  fmt.Sprintf("batch has more than %d points", MaxPoints),
 		}
@@ -206,55 +274,77 @@ func writeArenaSize(points []Point) (uintptr, error) {
 
 	const maxBatchBytes = uint64(C.PULSETEN_MAX_BATCH_BYTES)
 	var dataBytes uint64
-	arenaBytes := uint64(len(points))*uint64(unsafe.Sizeof(C.pulseten_point_t{})) + 8
+	layout := &writeLayout{
+		m_names: make(map[string]*C.char),
+		m_tags:  make(map[tagsKey]plannedTags),
+	}
+	arenaBytes := alignArena(uint64(len(points)) * uint64(unsafe.Sizeof(C.pulseten_point_t{})))
+	var names, tagNames fieldNameCache
 
 	for p := range points {
 		pt := &points[p]
 		if len(pt.Tags) >= MaxColumns || len(pt.Fields) >= MaxColumns-len(pt.Tags) {
-			return 0, &Error{Code: CodeLimitExceeded, Msg: fmt.Sprintf("point %d: too many tags and fields", p)}
+			return nil, &Error{Code: CodeLimitExceeded, Msg: fmt.Sprintf("point %d: too many tags and fields", p)}
 		}
 
 		dataBytes += 8 * uint64(1+len(pt.Tags)+len(pt.Fields))
-		arenaBytes += uint64(len(pt.Tags))*uint64(unsafe.Sizeof(C.pulseten_tag_t{})) + 8
-		arenaBytes += uint64(len(pt.Fields))*uint64(unsafe.Sizeof(C.pulseten_field_t{})) + 8
-
-		for _, tag := range pt.Tags {
-			if len(tag.Name) > MaxNameBytes {
-				return 0, &Error{Code: CodeInvalidArgument, Msg: "tag name is too long"}
+		if len(pt.Tags) > 0 {
+			key := tagSliceKey(pt.Tags)
+			tags, seen := layout.m_tags[key]
+			if !seen {
+				arenaBytes += alignArena(uint64(len(pt.Tags)) * uint64(unsafe.Sizeof(C.pulseten_tag_t{})))
+				for t, tag := range pt.Tags {
+					if len(tag.Name) > MaxNameBytes {
+						return nil, &Error{Code: CodeInvalidArgument, Msg: "tag name is too long"}
+					}
+					if len(tag.Value) > MaxStringBytes {
+						return nil, &Error{Code: CodeLimitExceeded, Msg: "tag value is too long"}
+					}
+					tags.m_value_bytes += uint64(len(tag.Value))
+					if _, cached := tagNames.lookup(t, tag.Name); !cached {
+						arenaBytes += layout.reserveName(tag.Name)
+						tagNames.store(t, tag.Name, nil)
+					}
+					arenaBytes += alignArena(uint64(len(tag.Value)))
+				}
+				layout.m_tags[key] = tags
 			}
-
-			if len(tag.Value) > MaxStringBytes {
-				return 0, &Error{Code: CodeLimitExceeded, Msg: "tag value is too long"}
-			}
-
-			dataBytes += uint64(len(tag.Value))
-			arenaBytes += uint64(len(tag.Name)) + uint64(len(tag.Value)) + 16
+			dataBytes += tags.m_value_bytes
 		}
 
-		for _, field := range pt.Fields {
+		arenaBytes += alignArena(uint64(len(pt.Fields)) * uint64(unsafe.Sizeof(C.pulseten_field_t{})))
+		for f, field := range pt.Fields {
 			if len(field.Name) > MaxNameBytes {
-				return 0, &Error{Code: CodeInvalidArgument, Msg: "field name is too long"}
+				return nil, &Error{Code: CodeInvalidArgument, Msg: "field name is too long"}
 			}
 
 			value, _ := field.Value.(string)
 			if len(value) > MaxStringBytes {
-				return 0, &Error{Code: CodeLimitExceeded, Msg: "field value is too long"}
+				return nil, &Error{Code: CodeLimitExceeded, Msg: "field value is too long"}
 			}
 
 			dataBytes += uint64(len(value))
-			arenaBytes += uint64(len(field.Name)) + uint64(len(value)) + 16
+			// A cached name was reserved when it was cached.
+			if _, cached := names.lookup(f, field.Name); !cached {
+				arenaBytes += layout.reserveName(field.Name)
+				names.store(f, field.Name, nil)
+			}
+			arenaBytes += alignArena(uint64(len(value)))
 		}
 
 		if dataBytes > maxBatchBytes {
-			return 0, &Error{Code: CodeLimitExceeded, Msg: fmt.Sprintf("batch data exceeds %d bytes", maxBatchBytes)}
+			return nil, &Error{Code: CodeLimitExceeded, Msg: fmt.Sprintf("batch data exceeds %d bytes", maxBatchBytes)}
 		}
 
 		if arenaBytes > uint64(^uintptr(0)) {
-			return 0, &Error{Code: CodeLimitExceeded, Msg: "C input allocation is too large"}
+			return nil, &Error{Code: CodeLimitExceeded, Msg: "C input allocation is too large"}
 		}
 	}
 
-	return uintptr(arenaBytes), nil
+	// Keep malloc(0) from turning an empty batch into an allocation error.
+	layout.m_bytes = uintptr(max(arenaBytes, 1))
+
+	return layout, nil
 }
 
 // Write writes a batch of points to a table, creating the table and any new
@@ -265,8 +355,11 @@ func writeArenaSize(points []Point) (uintptr, error) {
 // Open Rows delay writes that add columns until Rows.Close. A nonzero
 // Options.WriteLockTimeout bounds each table or namespace lock wait;
 // ErrLockTimeout means nothing was logged and the write may safely be retried.
+//
+// Each batch is copied into C memory outside the Go heap. The DB keeps up to
+// 16 MiB of it between writes for reuse and frees it on Close.
 func (db *DB) Write(table string, points ...Point) error {
-	n, err := writeArenaSize(points)
+	layout, err := planWrite(points)
 	if err != nil {
 		return err
 	}
@@ -286,9 +379,8 @@ func (db *DB) Write(table string, points ...Point) error {
 	minTime := time.UnixMicro(int64(C.PULSETEN_MIN_TIME_US))
 	maxTime := time.UnixMicro(int64(C.PULSETEN_MAX_TIME_US))
 
-	// Convert field values after the input's allocation size is known.
-	values := make([][]inputValue, len(points))
-
+	// Reject bad times and values before the C input is built, so that
+	// filling it cannot fail.
 	for p := range points {
 		pt := &points[p]
 
@@ -299,34 +391,67 @@ func (db *DB) Write(table string, points ...Point) error {
 			}
 		}
 
-		values[p] = make([]inputValue, len(pt.Fields))
-
 		for f := range pt.Fields {
-			v, err := convertFieldValue(pt.Fields[f].Value, p, f)
-			if err != nil {
+			if _, err := convertFieldValue(pt.Fields[f].Value, p, f); err != nil {
 				return err
 			}
-
-			values[p][f] = v
 		}
 	}
 
-	a := arena{m_base: C.pt_go_malloc(C.size_t(n))}
-	if a.m_base == nil {
+	h, release, err := db.acquireHandle()
+	if err != nil {
+		return err
+	}
+
+	// Return the arena before release lets Close free the cached one.
+	defer release()
+
+	base, size := db.takeArena(layout.m_bytes)
+	if base == nil {
 		return &Error{Code: CodeOutOfMemory}
 	}
 
-	defer C.free(a.m_base)
+	defer db.putArena(base, size)
 
-	// Fill the C points; strings are copied into the arena.
-	var cpoints *C.pulseten_point_t
+	a := arena{m_base: base}
+	cpoints := a.fillPoints(points, layout)
 
-	if len(points) > 0 {
-		cpoints = (*C.pulseten_point_t)(
-			a.alloc(uintptr(len(points)) * unsafe.Sizeof(C.pulseten_point_t{})))
+	var msg *C.char
+
+	return toError(
+		C.pt_go_write(h, ctable, cpoints, C.uint32_t(len(points)), &msg),
+		msg)
+}
+
+// tagsKey identifies a caller's tag slice; within one Write the same slice
+// holds the same tags.
+type tagsKey struct {
+	// m_first is the address of the first tag.
+	m_first *Tag
+
+	// m_count is the number of tags.
+	m_count int
+}
+
+// tagSliceKey identifies a nonempty slice within this batch.
+func tagSliceKey(tags []Tag) tagsKey {
+	return tagsKey{m_first: &tags[0], m_count: len(tags)}
+}
+
+// fillPoints materializes a freshly planned batch into the arena.
+func (a *arena) fillPoints(points []Point, layout *writeLayout) *C.pulseten_point_t {
+	if len(points) == 0 {
+		return nil
 	}
 
+	cpoints := (*C.pulseten_point_t)(
+		a.alloc(uintptr(len(points)) * unsafe.Sizeof(C.pulseten_point_t{})))
 	cps := unsafe.Slice(cpoints, len(points))
+	var names, tagNames fieldNameCache
+
+	for name := range layout.m_names {
+		layout.m_names[name] = a.copyString(name)
+	}
 
 	for p := range points {
 		pt := &points[p]
@@ -334,20 +459,33 @@ func (db *DB) Write(table string, points ...Point) error {
 
 		cp.m_time_us = C.int64_t(pt.Time.UnixMicro())
 		cp.m_tag_count = C.uint32_t(len(pt.Tags))
+		cp.m_tags = nil
 		cp.m_field_count = C.uint32_t(len(pt.Fields))
+		cp.m_fields = nil
 
 		if len(pt.Tags) > 0 {
-			cp.m_tags = (*C.pulseten_tag_t)(
-				a.alloc(uintptr(len(pt.Tags)) * unsafe.Sizeof(C.pulseten_tag_t{})))
-		}
+			key := tagSliceKey(pt.Tags)
+			tags := layout.m_tags[key]
+			if tags.m_array == nil {
+				tags.m_array = (*C.pulseten_tag_t)(
+					a.alloc(uintptr(len(pt.Tags)) * unsafe.Sizeof(C.pulseten_tag_t{})))
+				layout.m_tags[key] = tags
+				ctags := unsafe.Slice(tags.m_array, len(pt.Tags))
 
-		ctags := unsafe.Slice(cp.m_tags, len(pt.Tags))
+				for t, tag := range pt.Tags {
+					cname, cached := tagNames.lookup(t, tag.Name)
+					if !cached {
+						cname = layout.m_names[tag.Name]
+						tagNames.store(t, tag.Name, cname)
+					}
 
-		for t, tag := range pt.Tags {
-			ctags[t].m_name = a.copyString(tag.Name)
-			ctags[t].m_name_length = C.size_t(len(tag.Name))
-			ctags[t].m_value = a.copyString(tag.Value)
-			ctags[t].m_value_length = C.size_t(len(tag.Value))
+					ctags[t].m_name = cname
+					ctags[t].m_name_length = C.size_t(len(tag.Name))
+					ctags[t].m_value = a.copyString(tag.Value)
+					ctags[t].m_value_length = C.size_t(len(tag.Value))
+				}
+			}
+			cp.m_tags = tags.m_array
 		}
 
 		if len(pt.Fields) > 0 {
@@ -359,26 +497,74 @@ func (db *DB) Write(table string, points ...Point) error {
 
 		for f := range pt.Fields {
 			cf := &cfields[f]
-			v := &values[p][f]
 
-			cf.m_name = a.copyString(pt.Fields[f].Name)
+			// Validation already accepted the value.
+			v, _ := convertValue(pt.Fields[f].Value)
+
+			name := pt.Fields[f].Name
+			cname, cached := names.lookup(f, name)
+			if !cached {
+				cname = layout.m_names[name]
+				names.store(f, name, cname)
+			}
+
+			cf.m_name = cname
 			cf.m_name_length = C.size_t(len(pt.Fields[f].Name))
 			cf.m_type = v.m_type
 
-			a.storeValue(unsafe.Pointer(&cf.m_value[0]), v)
+			a.storeValue(unsafe.Pointer(&cf.m_value[0]), &v)
 		}
 	}
 
-	h, release, err := db.acquireHandle()
-	if err != nil {
-		return err
+	return cpoints
+}
+
+// maxCachedArenaBytes bounds the arena a DB keeps between writes.
+const maxCachedArenaBytes = 16 << 20
+
+// takeArena returns at least n bytes of C memory and its size, reusing the
+// cached arena when it is free and large enough; nil on out of memory.
+func (db *DB) takeArena(n uintptr) (unsafe.Pointer, uintptr) {
+	db.m_arena_mutex.Lock()
+	if db.m_arena != nil && db.m_arena_bytes >= n {
+		base, size := db.m_arena, db.m_arena_bytes
+		db.m_arena, db.m_arena_bytes = nil, 0
+		db.m_arena_mutex.Unlock()
+
+		return base, size
+	}
+	db.m_arena_mutex.Unlock()
+
+	return C.pt_go_malloc(C.size_t(n)), n
+}
+
+// putArena caches an arena for the next write, keeping the larger of it and
+// the cached one, or frees it.
+func (db *DB) putArena(base unsafe.Pointer, size uintptr) {
+	db.m_arena_mutex.Lock()
+	defer db.m_arena_mutex.Unlock()
+
+	if size > maxCachedArenaBytes || (db.m_arena != nil && db.m_arena_bytes >= size) {
+		C.free(base)
+
+		return
 	}
 
-	defer release()
+	if db.m_arena != nil {
+		C.free(db.m_arena)
+	}
 
-	var msg *C.char
+	db.m_arena, db.m_arena_bytes = base, size
+}
 
-	return toError(
-		C.pt_go_write(h, ctable, cpoints, C.uint32_t(len(points)), &msg),
-		msg)
+// freeArena frees the cached arena.
+// REQUIRES: no write is in progress.
+func (db *DB) freeArena() {
+	db.m_arena_mutex.Lock()
+	defer db.m_arena_mutex.Unlock()
+
+	if db.m_arena != nil {
+		C.free(db.m_arena)
+		db.m_arena, db.m_arena_bytes = nil, 0
+	}
 }

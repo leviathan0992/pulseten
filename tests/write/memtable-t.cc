@@ -14,6 +14,8 @@
 
 #include "memtable.h"
 
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -21,8 +23,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <unistd.h>
 
 #include "db_schema.h"
 #include "ingest.h"

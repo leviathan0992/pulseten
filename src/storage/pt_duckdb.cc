@@ -103,44 +103,44 @@ db_status_t pt_duckdb_session::commit() {
 static bool pt_duckdb_read_cell(duckdb_vector vector, duckdb_type type,
                                 idx_t row, pt_duckdb_cell_t &cell) {
   if (!duckdb_validity_row_is_valid(duckdb_vector_get_validity(vector), row)) {
-    cell.m_is_null = true;
+    cell.m_kind = pt_duckdb_cell_t::kind_t::NULL_VALUE;
 
     return (true);
   }
 
   void *data = duckdb_vector_get_data(vector);
-  cell.m_is_null = false;
 
   switch (type) {
     case DUCKDB_TYPE_BOOLEAN:
       cell.m_integer = static_cast<bool *>(data)[row] ? 1 : 0;
 
-      return (true);
+      break;
     case DUCKDB_TYPE_UTINYINT:
       cell.m_integer = static_cast<uint8_t *>(data)[row];
 
-      return (true);
+      break;
     case DUCKDB_TYPE_INTEGER:
       cell.m_integer = static_cast<int32_t *>(data)[row];
 
-      return (true);
+      break;
     case DUCKDB_TYPE_UINTEGER:
       cell.m_integer = static_cast<uint32_t *>(data)[row];
 
-      return (true);
+      break;
     case DUCKDB_TYPE_BIGINT:
       cell.m_integer = static_cast<int64_t *>(data)[row];
 
-      return (true);
+      break;
     case DUCKDB_TYPE_UBIGINT:
       /* Keep the bit pattern: every metadata UBIGINT (sequences and the
       random nonzero wal_id) is unsigned; the reader casts the value back to
       uint64_t, so do not range-check here. */
       cell.m_integer = static_cast<int64_t>(static_cast<uint64_t *>(data)[row]);
 
-      return (true);
+      break;
     case DUCKDB_TYPE_VARCHAR: {
       duckdb_string_t *s = &static_cast<duckdb_string_t *>(data)[row];
+      cell.m_kind = pt_duckdb_cell_t::kind_t::STRING;
       cell.m_string.assign(duckdb_string_t_data(s), duckdb_string_t_length(*s));
 
       return (true);
@@ -148,6 +148,10 @@ static bool pt_duckdb_read_cell(duckdb_vector vector, duckdb_type type,
     default:
       return (false);
   }
+
+  cell.m_kind = pt_duckdb_cell_t::kind_t::INTEGER;
+
+  return (true);
 }
 
 /** Decode one chunk while its caller retains the result and native buffers. */
@@ -258,9 +262,11 @@ db_status_t pt_duckdb_query_integer(duckdb_connection conn,
     return (err);
   }
 
-  if (rows.size() != 1 || rows[0].size() != 1 || rows[0][0].m_is_null) {
+  if (rows.size() != 1 || rows[0].size() != 1 ||
+      rows[0][0].m_kind != pt_duckdb_cell_t::kind_t::INTEGER) {
     return (
-        db_status_t(DB_CORRUPTION, "expected one non-NULL value from: " + sql));
+        db_status_t(DB_CORRUPTION,
+                    "expected one non-NULL integer or boolean from: " + sql));
   }
 
   value = rows[0][0].m_integer;

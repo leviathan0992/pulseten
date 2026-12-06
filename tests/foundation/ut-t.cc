@@ -14,20 +14,20 @@
 
 #include "ut.h"
 
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
-#include <signal.h>
 #include <string>
 #include <thread>
 #include <type_traits>
-
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "test_util.h"
 #include "ut_debug.h"

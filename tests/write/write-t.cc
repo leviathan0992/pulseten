@@ -12,6 +12,9 @@
  *-------------------------------------------------------------------------
  */
 
+#include <sys/types.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -21,9 +24,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <sys/types.h>
-#include <unistd.h>
 
 #include "db.h"
 #include "db_schema.h"

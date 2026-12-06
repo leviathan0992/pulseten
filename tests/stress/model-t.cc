@@ -25,6 +25,10 @@
  *-------------------------------------------------------------------------
  */
 
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cinttypes>
 #include <csignal>
@@ -37,10 +41,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "db.h"
 #include "ingest.h"

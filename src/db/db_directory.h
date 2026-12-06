@@ -12,10 +12,10 @@
 #ifndef db_directory_h
 #define db_directory_h
 
+#include <sys/stat.h>
+
 #include <string>
 #include <vector>
-
-#include <sys/stat.h>
 
 #include "os_file.h"
 #include "ut.h"

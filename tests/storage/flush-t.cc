@@ -13,6 +13,10 @@
  *-------------------------------------------------------------------------
  */
 
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -20,10 +24,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
 
 #include "db.h"
 #include "ingest.h"

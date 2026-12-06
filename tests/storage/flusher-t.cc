@@ -13,6 +13,9 @@
  *-------------------------------------------------------------------------
  */
 
+#include <sys/types.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -24,8 +27,6 @@
 #include <vector>
 
 #include <duckdb.h>
-#include <sys/types.h>
-#include <unistd.h>
 
 #include "db.h"
 #include "ingest.h"

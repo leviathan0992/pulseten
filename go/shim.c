@@ -9,13 +9,13 @@
  *-------------------------------------------------------------------------
  */
 
+#include "shim.h"
+
 #include "pulseten.h"
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "shim.h"
 
 /** Allocate a C buffer, returning NULL on out of memory. */
 void *pt_go_malloc(size_t size) {

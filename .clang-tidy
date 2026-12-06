@@ -1,8 +1,8 @@
 # Static analysis baseline for PulseTen sources.
 #
-# Only checks with a direct defect-to-noise ratio are enabled. Third-party
-# headers (third_party/duckdb) are excluded through HeaderFilterRegex and are
-# treated as system headers, so they never produce diagnostics here.
+# Limit header diagnostics to PulseTen module headers and the public C API.
+# Modules are listed by name because a generic src/*/ pattern also matches
+# third_party/duckdb/src/include/duckdb.h; add each new module here.
 Checks: >
   -*,
   bugprone-*,
@@ -15,6 +15,6 @@ Checks: >
 # Report first; replace with '*,' once the baseline is clean.
 WarningsAsErrors: ''
 
-HeaderFilterRegex: '.*/(src|include)/.*'
+HeaderFilterRegex: '(^|/)(src/(api|db|ingest|memtable|os|query|storage|ut|wal)/[^/]+[.]h|include/pulseten[.]h)$'
 SystemHeaders: false
 FormatStyle: file

@@ -13,6 +13,8 @@
  *-------------------------------------------------------------------------
  */
 
+#include <unistd.h>
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -20,8 +22,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <unistd.h>
 
 #include "db.h"
 #include "ingest.h"

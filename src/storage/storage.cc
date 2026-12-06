@@ -13,16 +13,19 @@
 #include "storage.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -50,7 +53,8 @@
 static_assert(INGEST_MIN_TIME_US % UT_HOUR_US == 0 &&
               INGEST_MAX_TIME_US % UT_HOUR_US == 0);
 
-/** Statements that create the internal tables of a new file. */
+/** Statements that create the internal tables of a new file. A change here
+must be made in storage_catalog_tables too. */
 static const char *storage_create_sql[] = {
     "CREATE TABLE _pt_state ("
     "  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
@@ -105,6 +109,48 @@ int64_t storage_partition_start_hour(int64_t hour,
   }
 
   return (n * partition_duration_hours);
+}
+
+/** Recognize a partition name that the storage writer could have generated. */
+static bool storage_is_partition_name(const std::string &name) {
+  if (!name.starts_with("_pt_t")) {
+    return (false);
+  }
+
+  const char *end = name.data() + name.size();
+  uint64_t id = 0;
+  const auto [sep, id_err] = std::from_chars(name.data() + 5, end, id);
+  if (id_err != std::errc{} || id == 0 || id == UINT64_MAX || end - sep < 3 ||
+      sep[0] != '_' || (sep[1] != 'p' && sep[1] != 'n')) {
+    return (false);
+  }
+
+  int64_t hour = 0;
+  const auto [last, hour_err] = std::from_chars(sep + 2, end, hour);
+  if (hour_err != std::errc{} || last != end || hour < 0) {
+    return (false);
+  }
+  if (sep[1] == 'n') {
+    hour = -hour;
+  }
+  if (hour <= STORAGE_MIN_HOUR - STORAGE_MAX_PARTITION_HOURS ||
+      hour >= STORAGE_END_HOUR || name != storage_partition_name(id, hour)) {
+    return (false);
+  }
+
+  /* A partition starting before the first valid hour must contain it. */
+  if (hour < STORAGE_MIN_HOUR) {
+    for (uint32_t duration = 1; duration <= STORAGE_MAX_PARTITION_HOURS;
+         ++duration) {
+      if (storage_partition_start_hour(STORAGE_MIN_HOUR, duration) == hour) {
+        return (true);
+      }
+    }
+
+    return (false);
+  }
+
+  return (true);
 }
 
 /** Create the internal tables in a new, empty file.
@@ -168,8 +214,14 @@ db_status_t storage_catalog_reader::read_state() {
     return (err);
   }
 
-  if (rows.size() != 1 || rows[0][1].m_is_null) {
+  if (rows.size() != 1) {
     return (storage_corruption("bad _pt_state"));
+  }
+
+  for (const pt_duckdb_cell_t &cell : rows[0]) {
+    if (cell.m_kind != pt_duckdb_cell_t::kind_t::INTEGER) {
+      return (storage_corruption("bad _pt_state"));
+    }
   }
 
   const int64_t format = rows[0][0].m_integer;
@@ -209,6 +261,14 @@ db_status_t storage_catalog_reader::read_table_rows(table_index_t &tables) {
   }
 
   for (size_t i = 0; i < rows.size(); ++i) {
+    /* Retention is the only nullable column. */
+    if (rows[i][0].m_kind != pt_duckdb_cell_t::kind_t::INTEGER ||
+        rows[i][1].m_kind != pt_duckdb_cell_t::kind_t::STRING ||
+        rows[i][2].m_kind != pt_duckdb_cell_t::kind_t::INTEGER ||
+        rows[i][3].m_kind == pt_duckdb_cell_t::kind_t::STRING) {
+      return (storage_corruption("bad _pt_tables row"));
+    }
+
     const uint64_t id = static_cast<uint64_t>(rows[i][0].m_integer);
 
     if (id == 0 || id >= m_catalog->m_next_table_id) {
@@ -231,7 +291,7 @@ db_status_t storage_catalog_reader::read_table_rows(table_index_t &tables) {
     storage_table_t table;
     table.m_table_id = id;
     table.m_partition_duration_hours = static_cast<uint32_t>(duration);
-    if (!rows[i][3].m_is_null) {
+    if (rows[i][3].m_kind == pt_duckdb_cell_t::kind_t::INTEGER) {
       const int64_t retention = rows[i][3].m_integer;
       if (retention < 0 || retention > STORAGE_MAX_RETENTION_HOURS) {
         return (storage_corruption("bad retention of table " + name));
@@ -320,16 +380,167 @@ struct storage_physical_column_t {
   /** Physical column name. */
   std::string m_name;
 
-  /** Canonical SQL type reported by information_schema.columns. */
+  /** Canonical SQL type reported by DuckDB. */
   std::string m_data_type;
 
   /** One-based position in the physical table. */
   int64_t m_position{0};
+
+  /** Whether the column accepts NULL. */
+  bool m_nullable{false};
+
+  /** Whether DuckDB computes the value from a generation expression. */
+  bool m_generated{false};
+
+  /** Partition appends supply a value for each column c0, c1, ... in order. */
+  bool matches_partition_slot(size_t index) const {
+    /* Not "c" + to_string(): GCC 12 warns about it, wrongly. */
+    std::string name = "c";
+    name += std::to_string(index);
+
+    return (m_nullable && !m_generated &&
+            m_position == static_cast<int64_t>(index) + 1 && m_name == name);
+  }
 };
+
+/** Read physical columns in table order from the current database. */
+static db_status_t storage_read_physical_columns(
+    duckdb_connection conn, storage_physical_columns_t &phys_cols) {
+  ut_a(phys_cols.empty());
+  pt_duckdb_rows_t rows;
+
+  if (const db_status_t err =
+          pt_duckdb_exec(conn,
+                         "SELECT table_name, column_name, data_type, "
+                         "column_index, is_nullable, is_generated "
+                         "FROM system.main.duckdb_columns() "
+                         "WHERE database_name = system.main.current_database() "
+                         "AND schema_name = 'main' AND NOT internal "
+                         "ORDER BY table_name, column_index",
+                         rows);
+      !err.ok()) {
+    return (err);
+  }
+
+  for (size_t i = 0; i < rows.size(); ++i) {
+    storage_physical_column_t col;
+
+    col.m_name = rows[i][1].m_string;
+    col.m_data_type = rows[i][2].m_string;
+    col.m_position = rows[i][3].m_integer;
+    col.m_nullable = rows[i][4].m_integer != 0;
+    col.m_generated = rows[i][5].m_integer != 0;
+    phys_cols[rows[i][0].m_string].push_back(col);
+  }
+
+  return (DB_SUCCESS);
+}
+
+/** The column layout used by positional INSERTs into one catalog table. */
+struct storage_catalog_table_def_t {
+  /** Expected definition of one catalog column. */
+  struct column_t {
+    /** Column name in the catalog DDL. */
+    const char *m_name;
+
+    /** Canonical SQL type reported by DuckDB. */
+    const char *m_data_type;
+
+    /** Whether the column may store NULL. */
+    bool m_nullable{false};
+  };
+
+  /** Internal table name. */
+  const char *m_name;
+
+  /** Columns in the order required by positional INSERTs. */
+  std::initializer_list<column_t> m_columns;
+
+  /** Check this table against the physical column definitions. */
+  db_status_t validate(const storage_physical_columns_t &phys_cols) const;
+};
+
+/** Catalog table definitions used for both recognition and validation. */
+static constexpr storage_catalog_table_def_t storage_catalog_tables[] = {
+    {"_pt_state",
+     {{"singleton", "INTEGER"},
+      {"format", "UINTEGER"},
+      {"flushed_seq", "UBIGINT"},
+      {"next_table_id", "UBIGINT"},
+      {"partition_duration_hours", "UINTEGER"},
+      {"wal_id", "UBIGINT"}}},
+    {"_pt_tables",
+     {{"table_id", "UBIGINT"},
+      {"name", "VARCHAR"},
+      {"partition_duration_hours", "UINTEGER"},
+      {"retention_hours", "UINTEGER", true}}},
+    {"_pt_columns",
+     {{"table_id", "UBIGINT"},
+      {"col_id", "UINTEGER"},
+      {"name", "VARCHAR"},
+      {"kind", "UTINYINT"},
+      {"type", "UTINYINT"}}},
+    {"_pt_partitions",
+     {{"table_id", "UBIGINT"},
+      {"start_hour", "BIGINT"},
+      {"n_cols", "UINTEGER"}}},
+};
+
+/** Check this table's column names, types, nullability and generation.
+@return DB_SUCCESS or DB_CORRUPTION */
+db_status_t storage_catalog_table_def_t::validate(
+    const storage_physical_columns_t &phys_cols) const {
+  const auto table = phys_cols.find(m_name);
+  if (table == phys_cols.end() || table->second.size() != m_columns.size()) {
+    return (storage_corruption(std::string("unexpected columns in ") + m_name));
+  }
+
+  auto actual = table->second.begin();
+  for (const auto &[column, type, nullable] : m_columns) {
+    if (actual->m_name != column || actual->m_data_type != type) {
+      return (storage_corruption(std::string("expected ") + m_name + "." +
+                                 column + " to be " + type));
+    }
+    if (actual->m_nullable != nullable) {
+      return (storage_corruption(
+          std::string("expected ") + m_name + "." + column +
+          (nullable ? " to allow NULL" : " to be NOT NULL")));
+    }
+    if (actual->m_generated) {
+      return (storage_corruption(std::string("unexpected generated column ") +
+                                 m_name + "." + column));
+    }
+    ++actual;
+  }
+
+  return (DB_SUCCESS);
+}
+
+/** Check whether _pt_state begins with singleton and format. Every format
+keeps these two columns first, so the version can be read before the rest of
+the catalog layout is known. */
+static bool storage_has_format_prefix(
+    const storage_physical_columns_t &phys_cols) {
+  const storage_catalog_table_def_t &state = storage_catalog_tables[0];
+  const auto table = phys_cols.find(state.m_name);
+  if (table == phys_cols.end() || table->second.size() < 2) {
+    return (false);
+  }
+
+  const auto *expected = state.m_columns.begin();
+  for (size_t i = 0; i < 2; ++i) {
+    if (table->second[i].m_name != expected[i].m_name ||
+        table->second[i].m_data_type != expected[i].m_data_type) {
+      return (false);
+    }
+  }
+
+  return (true);
+}
 
 /** Check the physical columns against the logical schema prefix.
 @param[in]  schema  newest logical schema; columns only ever append
-@return true if names, positions and types match the partition format */
+@return true if all columns are writable and match the expected schema prefix */
 static bool storage_partition_matches_schema(
     const std::vector<storage_physical_column_t> &cols, const schema_t &schema,
     uint32_t n_cols) {
@@ -338,13 +549,8 @@ static bool storage_partition_matches_schema(
   }
 
   for (size_t c = 0; c < cols.size(); ++c) {
-    /* Not "c" + to_string(): GCC 12 warns about it, wrongly. */
-    std::string name = "c";
-    name += std::to_string(c);
     const char *type = schema_data_type_name(schema.m_columns[c].m_data_type);
-
-    if (cols[c].m_position != static_cast<int64_t>(c) + 1 ||
-        cols[c].m_name != name || cols[c].m_data_type != type) {
+    if (!cols[c].matches_partition_slot(c) || cols[c].m_data_type != type) {
       return (false);
     }
   }
@@ -352,12 +558,46 @@ static bool storage_partition_matches_schema(
   return (true);
 }
 
+/** Recognize a surviving partition when its logical schema has been lost. */
+static bool storage_has_partition_layout(
+    const std::vector<storage_physical_column_t> &cols) {
+  /* Every accepted point has a timestamp and at least one field. */
+  if (cols.size() < 2 || cols.size() > SCHEMA_MAX_COLUMNS ||
+      cols.front().m_data_type != "TIMESTAMP") {
+    return (false);
+  }
+
+  for (size_t i = 0; i < cols.size(); ++i) {
+    const auto &col = cols[i];
+    if (!col.matches_partition_slot(i)) {
+      return (false);
+    }
+    if (i != 0 && col.m_data_type != "BOOLEAN" && col.m_data_type != "BIGINT" &&
+        col.m_data_type != "DOUBLE" && col.m_data_type != "VARCHAR") {
+      return (false);
+    }
+  }
+
+  return (true);
+}
+
+/** Persistent SQL tables and views in the current database's main schema. */
+static constexpr char storage_sql_objects[] =
+    "(SELECT table_name, true AS is_table FROM system.main.duckdb_tables() "
+    " WHERE database_name = system.main.current_database() "
+    " AND schema_name = 'main' AND NOT internal AND NOT temporary "
+    " UNION ALL SELECT view_name, false FROM system.main.duckdb_views() "
+    " WHERE database_name = system.main.current_database() "
+    " AND schema_name = 'main' AND NOT internal AND NOT temporary) AS objects";
+
 /** Check SQL tables while rejecting unknown internal objects and
 name collisions with time-series tables.
 @return DB_SUCCESS, a query error, or DB_CORRUPTION */
 db_status_t storage::validate_catalog_tables() {
-  std::set<std::string> internal = {"_pt_state", "_pt_tables", "_pt_columns",
-                                    "_pt_partitions"};
+  std::set<std::string> internal;
+  for (const auto &def : storage_catalog_tables) {
+    internal.insert(def.m_name);
+  }
 
   for (const auto &[name, table] : m_catalog.m_time_series_tables) {
     for (const auto &[hour, partition] : table.m_partitions) {
@@ -366,11 +606,11 @@ db_status_t storage::validate_catalog_tables() {
   }
 
   pt_duckdb_rows_t rows;
-  if (const db_status_t err = pt_duckdb_exec(
-          m_session.connection(),
-          "SELECT table_name, table_type FROM information_schema.tables "
-          "WHERE table_catalog = current_database() AND table_schema = 'main'",
-          rows);
+  if (const db_status_t err =
+          pt_duckdb_exec(m_session.connection(),
+                         std::string("SELECT table_name, is_table FROM ") +
+                             storage_sql_objects,
+                         rows);
       !err.ok()) {
     return (err);
   }
@@ -381,7 +621,7 @@ db_status_t storage::validate_catalog_tables() {
     const bool known = internal.erase(name) != 0;
 
     if (known) {
-      if (row[1].m_string != "BASE TABLE") {
+      if (row[1].m_integer == 0) {
         return (storage_corruption("unexpected object " + name));
       }
 
@@ -411,9 +651,7 @@ db_status_t storage::read_sql_tables(std::set<std::string> &names) {
   pt_duckdb_rows_t rows;
   if (const db_status_t err = pt_duckdb_exec(
           m_session.connection(),
-          "SELECT table_name FROM information_schema.tables "
-          "WHERE table_catalog = current_database() AND table_schema = 'main'",
-          rows);
+          std::string("SELECT table_name FROM ") + storage_sql_objects, rows);
       !err.ok()) {
     return (err);
   }
@@ -444,10 +682,10 @@ db_status_t storage::sql_table_exists(const std::string &name, bool &exists) {
   int64_t found = 0;
   const db_status_t err = pt_duckdb_query_integer(
       conn,
-      "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
-      "WHERE table_catalog = current_database() AND table_schema = 'main' "
-      "AND translate(table_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-      "'abcdefghijklmnopqrstuvwxyz') = " +
+      std::string("SELECT EXISTS (SELECT 1 FROM ") + storage_sql_objects +
+          " WHERE system.main.translate(table_name, "
+          "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
+          "'abcdefghijklmnopqrstuvwxyz') = " +
           pt_duckdb_literal(name) + ")",
       found);
 
@@ -506,60 +744,6 @@ db_status_t storage_catalog_reader::read_partitions(
   return (DB_SUCCESS);
 }
 
-/** Read the partitions and check them against the physical tables.
-@return DB_SUCCESS, a DuckDB query error, or DB_CORRUPTION if stored metadata
-  is inconsistent */
-db_status_t storage::load_partitions(
-    const storage_catalog_reader::table_index_t &tables) {
-  /* Physical column definitions of every table in this file. */
-  pt_duckdb_rows_t rows;
-
-  if (const db_status_t err =
-          pt_duckdb_exec(m_session.connection(),
-                         "SELECT table_name, column_name, data_type, "
-                         "ordinal_position FROM information_schema.columns "
-                         "WHERE table_catalog = current_database() "
-                         "AND table_schema = 'main' "
-                         "ORDER BY table_name, ordinal_position",
-                         rows);
-      !err.ok()) {
-    return (err);
-  }
-
-  std::map<std::string, std::vector<storage_physical_column_t>> phys_cols;
-
-  for (size_t i = 0; i < rows.size(); ++i) {
-    storage_physical_column_t col;
-
-    col.m_name = rows[i][1].m_string;
-    col.m_data_type = rows[i][2].m_string;
-    col.m_position = rows[i][3].m_integer;
-    phys_cols[rows[i][0].m_string].push_back(col);
-  }
-
-  if (const db_status_t err =
-          storage_catalog_reader(m_session.connection(), m_catalog)
-              .read_partitions(tables);
-      !err.ok()) {
-    return (err);
-  }
-
-  for (const auto &[name, table] : m_catalog.m_time_series_tables) {
-    for (const auto &[hour, p] : table.m_partitions) {
-      /* An old partition keeps a prefix of its table's newest schema. */
-      const auto columns = phys_cols.find(p.m_table_name);
-      if (columns == phys_cols.end() ||
-          !storage_partition_matches_schema(columns->second, table.m_schema,
-                                            p.m_column_count)) {
-        return (storage_corruption("partition table " + p.m_table_name +
-                                   " is missing or has the wrong columns"));
-      }
-    }
-  }
-
-  return (validate_catalog_tables());
-}
-
 #ifdef PT_TESTING
 /** Read only the internal metadata using an already active query
 transaction. */
@@ -578,10 +762,29 @@ db_status_t storage_catalog_reader::read() {
 }
 #endif
 
-/** Load the catalog from the internal tables and check it.
+/** Load the catalog from the internal tables and check it against the
+physical tables. The format version is checked first, then the catalog's own
+column definitions, before any other row is read.
 @return DB_SUCCESS, DB_CORRUPTION or DB_ERROR */
-db_status_t storage::load_catalog() {
+db_status_t storage::load_catalog(const storage_physical_columns_t &phys_cols) {
   m_catalog = storage_catalog_t();
+
+  /* Another format may lay out its catalog differently. A failed read is left
+  to the layout checks and read_state(), which report it more precisely. */
+  int64_t format = 0;
+  if (storage_has_format_prefix(phys_cols) &&
+      pt_duckdb_query_integer(m_session.connection(),
+                              "SELECT format FROM _pt_state", format)
+          .ok() &&
+      format != STORAGE_FORMAT_VERSION) {
+    return (storage_corruption("unsupported format " + std::to_string(format)));
+  }
+
+  for (const auto &def : storage_catalog_tables) {
+    if (const db_status_t err = def.validate(phys_cols); !err.ok()) {
+      return (err);
+    }
+  }
 
   storage_catalog_reader reader(m_session.connection(), m_catalog);
   if (const db_status_t err = reader.read_state(); !err.ok()) {
@@ -593,7 +796,24 @@ db_status_t storage::load_catalog() {
     return (err);
   }
 
-  return (load_partitions(tables));
+  if (const db_status_t err = reader.read_partitions(tables); !err.ok()) {
+    return (err);
+  }
+
+  for (const auto &[name, table] : m_catalog.m_time_series_tables) {
+    for (const auto &[hour, p] : table.m_partitions) {
+      /* An old partition keeps a prefix of its table's newest schema. */
+      const auto columns = phys_cols.find(p.m_table_name);
+      if (columns == phys_cols.end() ||
+          !storage_partition_matches_schema(columns->second, table.m_schema,
+                                            p.m_column_count)) {
+        return (storage_corruption("partition table " + p.m_table_name +
+                                   " is missing or has the wrong columns"));
+      }
+    }
+  }
+
+  return (validate_catalog_tables());
 }
 
 /* ===================== Opening and maintenance ====================== */
@@ -714,34 +934,131 @@ db_status_t storage::open_low(const char *dir,
     return (err);
   }
 
-  /* Check whether main is empty before initializing the catalog. */
-  int64_t main_is_empty = 0;
-  if (const db_status_t err =
-          pt_duckdb_query_integer(m_session.connection(),
-                                  "SELECT NOT EXISTS ("
-                                  "SELECT 1 FROM information_schema.tables "
-                                  "WHERE table_schema = 'main')",
-                                  main_is_empty);
+  /* This fresh connection has one persistent database. Views cannot be
+  physical partitions, even when their names match. */
+  pt_duckdb_rows_t tables;
+  if (const db_status_t err = pt_duckdb_exec(
+          m_session.connection(),
+          "SELECT schema_name, table_name FROM system.main.duckdb_tables() "
+          "WHERE NOT internal AND NOT temporary",
+          tables);
       !err.ok()) {
     return (err);
   }
 
-  /* An empty main schema has no catalog yet. */
-  const bool needs_catalog = main_is_empty != 0;
-
-  if (needs_catalog) {
-    if (!initialize_catalog) {
-      return (storage_corruption("initialized storage catalog is missing"));
+  /* A matching base table and column layout identifies a surviving catalog.
+  So does the format prefix of _pt_state, which a newer format keeps. */
+  storage_physical_columns_t phys_cols;
+  for (const auto &def : storage_catalog_tables) {
+    const bool exists =
+        std::any_of(tables.begin(), tables.end(), [&](const auto &row) {
+          return (row[0].m_string == "main" && row[1].m_string == def.m_name);
+        });
+    if (!exists) {
+      continue;
     }
 
-    /* Create the internal tables before loading the catalog. */
-    if (const db_status_t err = create_catalog(partition_duration_hours);
+    if (phys_cols.empty()) {
+      if (const db_status_t err =
+              storage_read_physical_columns(m_session.connection(), phys_cols);
+          !err.ok()) {
+        return (err);
+      }
+    }
+    if (def.validate(phys_cols).ok() || storage_has_format_prefix(phys_cols)) {
+      return (load_catalog(phys_cols));
+    }
+  }
+
+  /* A PulseTen WAL can survive the loss of all internal tables. */
+  std::vector<std::string> names;
+  if (const db_status_t err = os_dir_list(dir, names); !err.ok()) {
+    return (err);
+  }
+  for (const std::string &name : names) {
+    batch_seq_t first = 0;
+    if (!wal_parse_file_name(name.c_str(), first) &&
+        !wal_parse_incomplete_file_name(name, first)) {
+      continue;
+    }
+    bool regular = false;
+    const std::string candidate = std::string(dir) + "/" + name;
+    if (const db_status_t err = os_file_is_regular(candidate.c_str(), regular);
+        !err.ok()) {
+      return (err);
+    }
+    if (regular) {
+      return (storage_corruption("missing or invalid _pt_state"));
+    }
+  }
+
+  /* A foreign table can have a partition name. Check its columns before
+  treating it as evidence of a lost catalog. */
+  for (const auto &row : tables) {
+    const std::string &name = row[1].m_string;
+    if (row[0].m_string != "main" || !storage_is_partition_name(name)) {
+      continue;
+    }
+    if (phys_cols.empty()) {
+      if (const db_status_t err =
+              storage_read_physical_columns(m_session.connection(), phys_cols);
+          !err.ok()) {
+        return (err);
+      }
+    }
+    const auto it = phys_cols.find(name);
+    if (it != phys_cols.end() && storage_has_partition_layout(it->second)) {
+      return (storage_corruption("missing or invalid _pt_state"));
+    }
+  }
+
+  /* Tables account for their indexes and triggers. Other persistent objects
+  can exist without a table, including an empty user schema. */
+  int64_t has_user_objects = 0;
+  if (tables.empty()) {
+    if (const db_status_t err = pt_duckdb_query_integer(
+            m_session.connection(),
+            "SELECT EXISTS (SELECT 1 FROM ("
+            "  SELECT database_name FROM system.main.duckdb_schemas()"
+            "    WHERE NOT internal"
+            "  UNION ALL SELECT database_name FROM system.main.duckdb_views()"
+            "    WHERE NOT internal"
+            "  UNION ALL SELECT database_name"
+            "    FROM system.main.duckdb_sequences()"
+            "  UNION ALL SELECT database_name FROM system.main.duckdb_types()"
+            "    WHERE NOT internal"
+            "  UNION ALL SELECT database_name"
+            "    FROM system.main.duckdb_functions() WHERE NOT internal"
+            ") objects"
+            " JOIN system.main.duckdb_databases() db USING (database_name)"
+            " WHERE NOT db.internal)",
+            has_user_objects);
         !err.ok()) {
       return (err);
     }
   }
 
-  return (load_catalog());
+  if (!tables.empty() || has_user_objects != 0) {
+    return (
+        db_status_t(DB_ERROR, "not a PulseTen database: no valid _pt_state"));
+  }
+
+  if (!initialize_catalog) {
+    return (storage_corruption("initialized storage catalog is missing"));
+  }
+
+  if (const db_status_t err = create_catalog(partition_duration_hours);
+      !err.ok()) {
+    return (err);
+  }
+
+  if (const db_status_t err =
+          storage_read_physical_columns(m_session.connection(), phys_cols);
+      !err.ok()) {
+    return (err);
+  }
+
+  return (load_catalog(phys_cols));
 }
 
 /** Open native handles and load the catalog; all failures share one cleanup. */
@@ -858,7 +1175,7 @@ db_status_t storage::drop_table(const std::string &name, db_table &table) {
     ut_write_lock<> directory(m_tables_mutex);
     std::lock_guard<std::mutex> schemas(table.m_schema_mutex);
 
-    std::atomic_store(&table.m_latest_schema, schema_ref_t{});
+    table.store_latest_schema(schema_ref_t{});
     table.m_versions.clear();
     table.m_declared.store(false);
     table.m_partition_duration_hours = 0;

@@ -258,7 +258,7 @@ func TestWriteAllocationLimits(t *testing.T) {
 	}
 
 	for _, point := range cases {
-		if _, err := writeArenaSize([]Point{point}); !errors.Is(err, ErrLimitExceeded) {
+		if _, err := planWrite([]Point{point}); !errors.Is(err, ErrLimitExceeded) {
 			t.Fatalf("oversized string: %v", err)
 		}
 	}
@@ -269,11 +269,15 @@ func TestWriteAllocationLimits(t *testing.T) {
 		points[i] = Point{Time: t0, Fields: []Field{{Name: "v", Value: value}}}
 	}
 
-	if _, err := writeArenaSize(points); !errors.Is(err, ErrLimitExceeded) {
+	if _, err := planWrite(points); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("oversized batch: %v", err)
 	}
 	// One maximum-size value remains valid; the allocation includes C headers.
-	if n, err := writeArenaSize(points[:1]); err != nil || n <= uintptr(len(value)) {
-		t.Fatalf("valid boundary: size=%d error=%v", n, err)
+	layout, err := planWrite(points[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.m_bytes <= uintptr(len(value)) {
+		t.Fatalf("valid boundary: size=%d", layout.m_bytes)
 	}
 }

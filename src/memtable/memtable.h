@@ -191,11 +191,17 @@ class memtable final : private ut_noncopyable {
 
   /** Fixed sequence blocks can be freed as soon as their last batch retires. */
   static constexpr size_t BLOCK_SIZE = 64;
+
+  /** One block of BLOCK_SIZE consecutive sequence slots. */
   struct block_t {
+    /** Batches indexed by seq % BLOCK_SIZE. Empty slots are nullptr. */
     std::array<batch_t *, BLOCK_SIZE> m_slots{};
 
+    /** Number of occupied slots. Reclaiming the last one removes the block. */
     size_t m_used{0};
   };
+
+  /** Sequence blocks keyed by seq / BLOCK_SIZE. */
   std::map<batch_seq_t, block_t> m_blocks;
 
   /** flushed <= visible <= reserved. */

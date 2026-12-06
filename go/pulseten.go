@@ -208,6 +208,17 @@ type DB struct {
 
 	// m_rows are the open results, which Close closes first.
 	m_rows map[*Rows]struct{}
+
+	/* ========================= Write arena ========================= */
+
+	// m_arena_mutex guards the cached arena; a write takes it out while it
+	// fills and passes the C input.
+	m_arena_mutex sync.Mutex
+
+	// m_arena is C memory of m_arena_bytes kept for the next write; nil when
+	// none is cached. Close frees it.
+	m_arena       unsafe.Pointer
+	m_arena_bytes uintptr
 }
 
 // errClosed is returned by calls on a closed DB.
@@ -283,6 +294,7 @@ func (db *DB) Close() {
 			r.destroy()
 		}
 		db.m_active.Wait()
+		db.freeArena()
 		C.pulseten_close(handle)
 	})
 }
