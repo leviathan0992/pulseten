@@ -84,9 +84,10 @@ db, err := pulseten.Open("./metrics", &opts)
 | C 字段 | Go 字段 | 默认值 | 含义 |
 | --- | --- | --- | --- |
 | `m_create_if_missing` | `CreateIfMissing` | 开 | 目录中没有数据库时创建。 |
-| `m_flush_interval_ms` | `FlushInterval` | 200 ms | 后台各轮（落盘、WAL 清理、过期删除）之间的空闲等待。 |
+| `m_flush_interval_ms` | `FlushInterval` | 1 s | 待落盘写入的最长等待时间，也是后台维护间隔和刷盘内存不足后的重试间隔。 |
 | `m_write_lock_timeout_ms` | `WriteLockTimeout` | 0（一直等） | 写入、建表、修改和删表时每次等待表锁的上限。 |
 | `m_memtable_limit_bytes` | `MemtableLimitBytes` | 128 MiB | 内存中未落盘数据达到该值时，写入等待；0 表示从不等待。 |
+| `m_memtable_flush_percent` | `MemtableFlushPercent` | 50 | 待落盘列数据达到 memtable 上限的这一百分比时触发刷盘，取值 1–100。容量上限为 0 时关闭字节触发条件。 |
 | `m_wal_file_size_bytes` | `WALFileSizeBytes` | 64 MiB | WAL 达到该大小时切换到新文件。 |
 | `m_partition_duration_hours` | `PartitionDurationHours` | 24 | 每个时间分区的小时数，创建数据库时确定。 |
 | `m_retention_hours` | `RetentionHours` | 0（全部保留） | 没有单独设置的表使用的默认保留期。 |
@@ -332,7 +333,7 @@ SQL 表不分区，也不受保留期影响。调用返回时它们的提交已�
 | 操作系统崩溃或断电 | 最近已确认的写入可能丢失。 | 已确认的写入不会丢失。 |
 | 写入延迟 | 写入操作系统页缓存后返回。 | 等待同步；并发写入共享一次同步。 |
 
-默认情况下，写入在操作系统回写或后台落盘时到达磁盘，以先发生者为准：每次落盘都会先同步 WAL。每一轮后台处理都会把所有可见写入落盘，所以面临风险的通常只是最近一个落盘间隔（默认 200 ms）加上落盘耗时内的写入；这是当前版本的行为，不是承诺。SQL 表的提交在两种设置下都会同步，但在 macOS 上不会穿透磁盘自身的缓存。
+默认情况下，写入在操作系统回写或后台落盘时到达磁盘，以先发生者为准：每次落盘都会先同步 WAL。memtable 中所有表和分区合计累积 204,800 行待落盘数据、待落盘列数据达到 memtable 上限的指定比例（默认 50%），或最早一笔待落盘写入等待满刷盘间隔（默认 1 秒），都会触发后台刷盘。调度和 I/O 会影响完成时间。SQL 表的提交在两种设置下都会同步，但在 macOS 上不会穿透磁盘自身的缓存。
 
 打开时，PulseTen 把 WAL 重放到 memtable。序号晚于已落盘位置的记录需要重放，会校验完整载荷；已经落盘的记录只校验记录框架，载荷不再读取，所以打开成功不能证明这些载荷完好。在最新的 WAL 文件中，恢复会停在第一条损坏或不完整的记录处（例如断电之后），并丢弃文件中其后的全部内容，包括后面完好的记录；这种损坏不会作为错误报告。较旧的 WAL 文件中出现损坏，或者 WAL 没有覆盖已落盘的数据，会让打开失败并返回 `CORRUPTION`。
 
@@ -342,7 +343,7 @@ SQL 表不分区，也不受保留期影响。调用返回时它们的提交已�
 
 PulseTen 的内存主要有两部分：
 
-- **Memtable。** 未落盘的写入，上限为 `m_memtable_limit_bytes`（默认 128 MiB）。满了以后写入等待后台落盘。`m_throttled_writes` / `ThrottledWrites` 统计等待过的写入。
+- **Memtable。** 未落盘的写入，上限为 `m_memtable_limit_bytes`（默认 128 MiB）。memtable 满时，等待空间的写线程会唤醒后台线程，即使已发布的数据量低于刷盘阈值，也会把这些数据刷盘。`m_throttled_writes` / `ThrottledWrites` 统计等待过的写入。
 - **DuckDB。** 查询执行、存储缓冲和落盘使用 DuckDB 的缓冲管理器，上限为 `m_duckdb_memory_limit_bytes`。默认值是 DuckDB 自己的默认，即物理内存的一定比例。进程需要控制在某个预算内时，请显式设置。
 
 `m_duckdb_threads` 设置 DuckDB 执行查询和落盘的线程数。PulseTen 自身只增加一个后台线程。

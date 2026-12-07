@@ -72,10 +72,10 @@ type Options struct {
 	// CreateIfMissing allows Open to create a database. Default: true.
 	CreateIfMissing bool
 
-	// FlushInterval is the idle wait between background passes. It must be
-	// a whole number of milliseconds from 1 to 4294967295. Writers waiting
-	// for memtable capacity may wake the background thread sooner. Safely
-	// rolled-back flush OOM failures retry after a full interval.
+	// FlushInterval is the longest wait before pending writes are flushed,
+	// and the maintenance and OOM retry interval. Default: 1s. Use whole
+	// milliseconds from 1 to 4294967295. A flush is due sooner at 204800 rows
+	// across all tables or the byte threshold set by MemtableFlushPercent.
 	FlushInterval time.Duration
 
 	// WriteLockTimeout bounds table and namespace lock waits for Write,
@@ -86,6 +86,11 @@ type Options struct {
 	// MemtableLimitBytes makes new writes wait while unflushed column data
 	// is at or above this many bytes; 0 disables waiting. Default: 128 MiB.
 	MemtableLimitBytes uint64
+
+	// MemtableFlushPercent is the percentage of MemtableLimitBytes that wakes
+	// the background flusher. Range 1 to 100, default 50. A zero byte limit
+	// disables this trigger.
+	MemtableFlushPercent uint32
 
 	// WALFileSizeBytes is the size at which the write-ahead log starts a new
 	// file.
@@ -138,6 +143,7 @@ func DefaultOptions() Options {
 		FlushInterval:          time.Duration(c.m_flush_interval_ms) * time.Millisecond,
 		WriteLockTimeout:       time.Duration(c.m_write_lock_timeout_ms) * time.Millisecond,
 		MemtableLimitBytes:     uint64(c.m_memtable_limit_bytes),
+		MemtableFlushPercent:   uint32(c.m_memtable_flush_percent),
 		WALFileSizeBytes:       uint64(c.m_wal_file_size_bytes),
 		PartitionDurationHours: uint32(c.m_partition_duration_hours),
 		RetentionHours:         uint32(c.m_retention_hours),
@@ -176,6 +182,7 @@ func (o *Options) toC() (C.pulseten_options_t, error) {
 	c.m_max_future_skew_seconds = C.uint32_t(o.MaxFutureSkew / time.Second)
 	c.m_write_lock_timeout_ms = C.uint32_t(o.WriteLockTimeout / time.Millisecond)
 	c.m_memtable_limit_bytes = C.uint64_t(o.MemtableLimitBytes)
+	c.m_memtable_flush_percent = C.uint32_t(o.MemtableFlushPercent)
 	c.m_duckdb_memory_limit_bytes = C.uint64_t(o.DuckDBMemoryLimitBytes)
 	c.m_duckdb_threads = C.uint32_t(o.DuckDBThreads)
 	c.m_wal_file_size_bytes = C.uint64_t(o.WALFileSizeBytes)

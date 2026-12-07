@@ -198,6 +198,17 @@ export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
 go build -tags pulseten_use_pkgconfig
 ```
 
+要用本地静态库测试 Go 默认链接方式，可以在仓库根目录创建 Go 工作区。以 macOS arm64 为例：
+
+```sh
+cmake --build build --target pulseten_go_archives
+python3 scripts/go_module.py darwin-arm64 build/go-archives build/go-module/darwin-arm64
+go work init ./go ./build/go-module/darwin-arm64
+(cd go && go test ./...)
+```
+
+原生代码改动后，重新执行前两条构建和打包命令。已有工作区可用 `go work use` 加入这两个模块。
+
 ## 文档
 
 - [docs/guide.zh-CN.md](docs/guide.zh-CN.md)：使用指南，涵盖数据模型、写入、查询、SQL 表、保留期、持久性和运维。

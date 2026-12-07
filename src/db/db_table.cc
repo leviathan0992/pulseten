@@ -222,7 +222,7 @@ schema_ref_t db_table::schema(schema_version_t version) const {
 }
 
 db_status_t db_table::reserve_write(memtable *mt, batch_seq_t seq,
-                                    ingest_plan_t &plan) {
+                                    ingest_plan_t &plan, uint64_t &data_bytes) {
   schema_ref_t schema;
   if (const db_status_t err = prepare_schema(plan, schema); !err.ok()) {
     return (err);
@@ -230,7 +230,8 @@ db_status_t db_table::reserve_write(memtable *mt, batch_seq_t seq,
 
   plan.m_batch.m_schema_version =
       static_cast<schema_version_t>(schema->m_columns.size());
-  if (const db_status_t err = mt->reserve(seq, plan.m_batch); !err.ok()) {
+  if (const db_status_t err = mt->reserve(seq, plan.m_batch, data_bytes);
+      !err.ok()) {
     return (err);
   }
 

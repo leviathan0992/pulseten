@@ -21,7 +21,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # DuckDB is pinned to an exact release commit.
 set(PULSETEN_DUCKDB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/duckdb")
-set(PULSETEN_DUCKDB_COMMIT "d54cbbe3df17e8e5ce68312f483b4155836112aa")
+set(PULSETEN_DUCKDB_COMMIT "8d78114e90a53823803660bf821f6073ac87da8c")
 if(NOT EXISTS "${PULSETEN_DUCKDB_DIR}/CMakeLists.txt")
   message(FATAL_ERROR "Initialize DuckDB with git submodule update --init third_party/duckdb.")
 endif()
@@ -38,7 +38,7 @@ if(NOT PULSETEN_DUCKDB_GIT_RESULT EQUAL 0 OR
 endif()
 # Only the core library and its built-in functions are built: no shell,
 # tests, loadable extensions or HTTP client.
-set(DUCKDB_EXPLICIT_VERSION "v2.0.0" CACHE STRING "Pinned DuckDB release" FORCE)
+set(DUCKDB_EXPLICIT_VERSION "v2.0.1" CACHE STRING "Pinned DuckDB release" FORCE)
 set(GIT_COMMIT_HASH "${PULSETEN_DUCKDB_COMMIT}")
 set(BUILD_SHELL OFF CACHE BOOL "" FORCE)
 set(BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)

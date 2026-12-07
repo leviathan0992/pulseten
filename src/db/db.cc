@@ -103,6 +103,7 @@ db_status_t db::open(const char *dir, const db::options_t &options) {
 
   const storage::runtime_options_t runtime_options{
       .m_memtable_limit_bytes = options.m_memtable_limit_bytes,
+      .m_flush_threshold_bytes = options.flush_threshold_bytes(),
       .m_wal_file_size_bytes = options.m_wal_file_size_bytes,
       .m_flush_interval_ms = options.m_flush_interval_ms,
       .m_write_lock_timeout_ms = options.m_write_lock_timeout_ms,
@@ -129,6 +130,14 @@ db_status_t db::open(const char *dir, const db::options_t &options) {
   return (m_storage->start_flusher());
 }
 
+/** Compute ceil(limit * percent / 100) without overflowing the product. */
+uint64_t db::options_t::flush_threshold_bytes() const {
+  ut_ad(m_memtable_flush_percent >= 1 && m_memtable_flush_percent <= 100);
+  const uint64_t limit = m_memtable_limit_bytes;
+  const uint32_t percent = m_memtable_flush_percent;
+  return ((limit / 100) * percent + ((limit % 100) * percent + 99) / 100);
+}
+
 /** Check settings before opening any database resource. */
 db_status_t db::options_t::validate() const {
   if (m_duckdb_threads > PT_DUCKDB_MAX_THREADS) {
@@ -140,6 +149,11 @@ db_status_t db::options_t::validate() const {
   if (m_duckdb_memory_limit_bytes > PT_DUCKDB_MAX_MEMORY_LIMIT_BYTES) {
     return (db_status_t(DB_INVALID_ARGUMENT,
                         "DuckDB memory limit must be at most 2^53 bytes"));
+  }
+
+  if (m_memtable_flush_percent == 0 || m_memtable_flush_percent > 100) {
+    return (db_status_t(DB_INVALID_ARGUMENT,
+                        "memtable flush percent must be from 1 to 100"));
   }
 
   if (m_flush_interval_ms == 0) {

@@ -84,9 +84,10 @@ db, err := pulseten.Open("./metrics", &opts)
 | C field | Go field | Default | Meaning |
 | --- | --- | --- | --- |
 | `m_create_if_missing` | `CreateIfMissing` | on | Create the database if the directory has none. |
-| `m_flush_interval_ms` | `FlushInterval` | 200 ms | Idle wait between background passes (flush, WAL cleanup, expiry). |
+| `m_flush_interval_ms` | `FlushInterval` | 1 s | Longest wait before pending writes are flushed; also the maintenance interval and the delay before retrying a flush after an out-of-memory error. |
 | `m_write_lock_timeout_ms` | `WriteLockTimeout` | 0 (wait forever) | Bound on each table lock wait of a write, create, set or drop. |
 | `m_memtable_limit_bytes` | `MemtableLimitBytes` | 128 MiB | Writes wait while this much unflushed data is in memory; 0 never waits. |
+| `m_memtable_flush_percent` | `MemtableFlushPercent` | 50 | Flush when pending column bytes reach this percentage of the memtable limit (1–100). A zero byte limit disables this trigger. |
 | `m_wal_file_size_bytes` | `WALFileSizeBytes` | 64 MiB | Size at which the WAL starts a new file. |
 | `m_partition_duration_hours` | `PartitionDurationHours` | 24 | Hours per time partition; fixed when the database is created. |
 | `m_retention_hours` | `RetentionHours` | 0 (keep all) | Default retention for tables without their own. |
@@ -332,7 +333,7 @@ Extending a table's retention can reveal rows that are still on disk; rows in dr
 | Operating system crash or power loss | The most recent acknowledged writes may be lost. | No acknowledged write is lost. |
 | Write latency | Returns after writing to the OS page cache. | Waits for a sync; concurrent writes share one sync. |
 
-With the default, writes reach the disk when the operating system writes them back, or when the background thread flushes them, whichever comes first: every flush syncs the WAL first. Each background pass flushes all visible writes, so the writes at risk are typically those of the last flush interval (200 ms by default) plus the time the flush takes; this is how the current version behaves, not a guarantee. Commits to SQL tables are synced either way, but on macOS not past the drive's own cache.
+With the default, writes reach the disk when the operating system writes them back, or when the background thread flushes them, whichever comes first: every flush syncs the WAL first. The background thread flushes the visible prefix when the memtable accumulates 204,800 pending rows across all tables and partitions, pending column bytes reach the configured percentage of the memtable limit (50% by default), or the oldest pending write has waited the flush interval (1 s by default). Scheduling and I/O can delay completion. Commits to SQL tables are synced either way, but on macOS not past the drive's own cache.
 
 On open, PulseTen replays the WAL into the memtable. Records newer than the stored sequence are replayed and their full payload is verified; records already stored have only their framing checked and their payload is not read, so a successful open does not prove those payloads are intact. In the newest WAL file, recovery stops at the first damaged or incomplete record, as after a power loss, and discards the rest of the file, even intact records after it; this damage is not reported as an error. Damage in an older WAL file, or a WAL that does not reach data already stored, fails the open with `CORRUPTION`.
 
@@ -342,7 +343,7 @@ A WAL file is deleted once all its writes are stored in DuckDB. When every write
 
 PulseTen's memory use has two main parts:
 
-- **Memtable.** Unflushed writes, bounded by `m_memtable_limit_bytes` (default 128 MiB). When it is full, writes wait for the background flush. `m_throttled_writes` / `ThrottledWrites` counts writes that waited.
+- **Memtable.** Unflushed writes, bounded by `m_memtable_limit_bytes` (default 128 MiB). When it is full, a waiting writer wakes the background thread to flush any already published writes, even below the configured flush threshold. `m_throttled_writes` / `ThrottledWrites` counts writes that waited.
 - **DuckDB.** Query execution, storage buffers and flushes use DuckDB's buffer manager, bounded by `m_duckdb_memory_limit_bytes`. The default is DuckDB's own, a share of physical memory. Set it explicitly when the process must stay within a budget.
 
 `m_duckdb_threads` sets DuckDB's execution threads for queries and flushes. PulseTen itself adds one background thread.

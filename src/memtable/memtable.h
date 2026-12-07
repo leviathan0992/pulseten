@@ -98,17 +98,19 @@ class memtable final : private ut_noncopyable {
   The database must retain that version while the batch can be read.
   REQUIRES: seq is one more than the previous reserved write.
   @return DB_SUCCESS or DB_OUT_OF_MEMORY without accepting the batch */
-  db_status_t reserve(batch_seq_t seq, batch_t &batch);
+  db_status_t reserve(batch_seq_t seq, batch_t &batch, uint64_t &data_bytes);
 
   /** Publish the complete prefix through seq after db commits its WAL group.
   REQUIRES: seq advances the visible boundary without skipping uncommitted I/O.
-  No waiting or allocation is performed here. */
+  The caller has already counted the writes in this prefix. */
   void publish(batch_seq_t seq);
 
-  /** List unflushed entries in sequence order. The caller serializes
-  retirement; returned pointers stay valid until those entries are retired.
+  /** List unflushed entries up to through, in sequence order. The caller
+  serializes retirement; returned pointers stay valid until those entries are
+  retired.
   @return the flushed sequence immediately before the collected range */
-  batch_seq_t collect_unflushed(std::vector<const batch_t *> &entries);
+  batch_seq_t collect_unflushed(std::vector<const batch_t *> &entries,
+                                batch_seq_t through = UINT64_MAX);
 
   /** Advance the stored boundary and free writes outside query intervals.
   REQUIRES: flushed_seq <= visible_seq. */

@@ -60,14 +60,16 @@ class db final : private ut_noncopyable {
     /** Validate options before the directory is touched. */
     db_status_t validate() const;
 
+    /** Byte threshold for background flushes, rounded up to the next byte. */
+    uint64_t flush_threshold_bytes() const;
+
     /** Allow creation of a database at a missing or uninitialized path. */
     bool m_create_if_missing{true};
 
-    /** Idle wait between background passes, in milliseconds; must be greater
-    than 0. Work and scheduling add to elapsed time; writers waiting for
-    memtable capacity may wake the thread sooner, except during an OOM retry
-    delay. */
-    uint32_t m_flush_interval_ms{200};
+    /** Longest wait before pending writes are flushed, also the maintenance
+    and flush OOM retry interval, in milliseconds; must be greater than 0.
+    Size triggers flush sooner; work and scheduling add to elapsed time. */
+    uint32_t m_flush_interval_ms{1000};
 
     /** Maximum wait, in milliseconds, for each table or namespace lock taken
     by a write, create, set or drop; 0 waits indefinitely. Default: 0. A
@@ -78,6 +80,9 @@ class db final : private ut_noncopyable {
     bytes; 0 disables waiting. Excludes planning buffers and retired batches
     held by snapshots. */
     uint64_t m_memtable_limit_bytes{128 * 1024 * 1024};
+
+    /** Memtable flush threshold, from 1 to 100 percent of the byte limit. */
+    uint32_t m_memtable_flush_percent{50};
 
     /** Size at which the WAL starts a new file. */
     uint64_t m_wal_file_size_bytes{WAL_DEFAULT_FILE_SIZE_BYTES};

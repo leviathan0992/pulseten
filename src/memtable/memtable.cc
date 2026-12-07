@@ -99,7 +99,8 @@ void memtable::destroy(memtable *mt) {
 }
 
 /** Accept a validated batch and its table-owned schema version. */
-db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
+db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch,
+                              uint64_t &data_bytes) {
   ut_write_lock<> lock(m_mutex);
 
   ut_a(seq == m_seq.m_reserved_seq + 1);
@@ -125,7 +126,8 @@ db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch) {
 
   entry->m_data_bytes = entry->calculate_data_bytes();
 
-  m_live_bytes += entry->m_data_bytes;
+  data_bytes = entry->m_data_bytes;
+  m_live_bytes += data_bytes;
 
   m_seq.m_reserved_seq = seq;
 
@@ -154,19 +156,20 @@ void memtable::publish(batch_seq_t seq) {
   ut_a(seq > m_seq.m_visible_seq && seq <= m_seq.m_reserved_seq);
 
   m_seq.m_visible_seq = seq;
-
   validate();
 
   return;
 }
 
 /** List the visible writes that are not flushed yet, in sequence order. */
-batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries) {
+batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries,
+                                        batch_seq_t through) {
   entries.clear();
 
   ut_read_lock<> lock(m_mutex);
 
-  for (batch_seq_t seq = m_seq.m_flushed_seq; seq < m_seq.m_visible_seq;) {
+  const batch_seq_t last = std::min(m_seq.m_visible_seq, through);
+  for (batch_seq_t seq = m_seq.m_flushed_seq; seq < last;) {
     entries.push_back(&entry(++seq));
   }
 

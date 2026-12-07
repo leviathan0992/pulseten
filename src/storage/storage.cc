@@ -27,6 +27,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -130,9 +131,11 @@ static bool storage_is_partition_name(const std::string &name) {
   if (hour_err != std::errc{} || last != end || hour < 0) {
     return (false);
   }
+
   if (sep[1] == 'n') {
     hour = -hour;
   }
+
   if (hour <= STORAGE_MIN_HOUR - STORAGE_MAX_PARTITION_HOURS ||
       hour >= STORAGE_END_HOUR || name != storage_partition_name(id, hour)) {
     return (false);
@@ -1839,6 +1842,12 @@ class storage_chunk final : private ut_noncopyable {
   /** Append one batch row; absent trailing columns become NULL. */
   void add_row(const batch_t *batch, uint32_t row);
 
+  /** Copy a contiguous selection into the remaining vector space. */
+  void add_range(const batch_t &batch, uint32_t first, size_t count);
+
+  /** Number of rows that fit before sending this chunk. */
+  size_t remaining() const { return (m_row_capacity - m_row_count); }
+
   /** Pass filled rows to an appender and reset the chunk. */
   bool append_to(duckdb_appender app);
 
@@ -1846,6 +1855,19 @@ class storage_chunk final : private ut_noncopyable {
   bool full() const { return (m_row_count == m_row_capacity); }
 
  private:
+  /** Assign one packed string to a DuckDB vector. */
+  void set_string(size_t column, idx_t dest, const batch_column_t &values,
+                  size_t row) {
+    const uint32_t start = values.m_string_offsets[row];
+    const uint32_t len = values.m_string_offsets[row + 1] - start;
+
+    ut_ad(start <= values.m_string_data.size() &&
+          len <= values.m_string_data.size() - start);
+
+    duckdb_vector_assign_string_element_len(
+        m_vectors[column], dest, values.m_string_data.data() + start, len);
+  }
+
   /** The chunk, reused for every batch of rows. */
   duckdb_data_chunk m_chunk{nullptr};
 
@@ -1958,21 +1980,76 @@ void storage_chunk::add_row(const batch_t *batch, uint32_t r) {
             col.m_integers[r];
 
         break;
-      case data_type_t::VARCHAR: {
-        const uint32_t start = col.m_string_offsets[r];
-        const uint32_t len = col.m_string_offsets[r + 1] - start;
-        ut_ad(start <= col.m_string_data.size() &&
-              len <= col.m_string_data.size() - start);
-
-        duckdb_vector_assign_string_element_len(
-            m_vectors[k], i, col.m_string_data.data() + start, len);
+      case data_type_t::VARCHAR:
+        set_string(k, i, col, r);
 
         break;
-      }
     }
   }
 
   m_row_count++;
+
+  return;
+}
+
+/** Copy dense fixed-width columns in bulk. Sparse rows and older schemas
+use the same validity and conversion rules as isolated rows. */
+void storage_chunk::add_range(const batch_t &batch, uint32_t first,
+                              size_t count) {
+  ut_ad(count <= remaining() && first + count <= batch.m_row_count);
+
+  bool dense = batch.m_columns.size() >= m_data_types.size();
+
+  for (size_t k = 0; dense && k < m_data_types.size(); ++k) {
+    const auto begin = batch.m_columns[k].m_nulls.begin() + first;
+    dense =
+        std::none_of(begin, begin + count, [](uint8_t v) { return v != 0; });
+  }
+
+  if (UT_LIKELY(dense)) {
+    for (size_t k = 0; k < m_data_types.size(); ++k) {
+      const auto &col = batch.m_columns[k];
+
+      switch (m_data_types[k]) {
+        case data_type_t::BOOLEAN:
+          std::copy_n(col.m_booleans.data() + first, count,
+                      static_cast<bool *>(m_data[k]) + m_row_count);
+
+          break;
+        case data_type_t::BIGINT:
+          std::copy_n(col.m_integers.data() + first, count,
+                      static_cast<int64_t *>(m_data[k]) + m_row_count);
+
+          break;
+        case data_type_t::TIMESTAMP:
+          static_assert(sizeof(duckdb_timestamp) == sizeof(int64_t) &&
+                        offsetof(duckdb_timestamp, micros) == 0 &&
+                        std::is_trivially_copyable_v<duckdb_timestamp>);
+          std::memcpy(static_cast<duckdb_timestamp *>(m_data[k]) + m_row_count,
+                      col.m_integers.data() + first,
+                      count * sizeof(duckdb_timestamp));
+
+          break;
+        case data_type_t::DOUBLE:
+          std::copy_n(col.m_doubles.data() + first, count,
+                      static_cast<double *>(m_data[k]) + m_row_count);
+
+          break;
+        case data_type_t::VARCHAR:
+          for (size_t i = 0; i < count; ++i) {
+            set_string(k, m_row_count + i, col, first + i);
+          }
+
+          break;
+      }
+    }
+
+    m_row_count += count;
+  } else {
+    for (size_t i = 0; i < count; ++i) {
+      add_row(&batch, first + i);
+    }
+  }
 
   return;
 }
@@ -2013,37 +2090,49 @@ static db_status_t storage_appender_error(duckdb_appender app) {
   return (status);
 }
 
-/** Append all slices, then check flush and close; the caller destroys app. */
+/** Append all slices, then check flush and close. The caller destroys the
+appender. */
 static db_status_t storage_append_slices(
-    storage_chunk &chunk, duckdb_appender app,
+    storage_chunk &chunk, duckdb_appender appender,
     const std::vector<storage_slice_t> &slices) {
   for (size_t s = 0; s < slices.size(); ++s) {
     const storage_slice_t &slice = slices[s];
 
-    for (size_t i = 0; i < slice.m_row_selection.size(); ++i) {
-      chunk.add_row(slice.m_write->m_batch, slice.m_row_selection[i]);
+    const auto &rows = slice.m_row_selection;
+    for (size_t i = 0; i < rows.size();) {
+      const size_t count = std::min(chunk.remaining(), rows.size() - i);
 
-      if (chunk.full()) {
-        if (!chunk.append_to(app)) {
-          return (storage_appender_error(app));
+      /* Row indices strictly increase, so a span of count - 1 between the
+      first and last indices means the selected rows are consecutive. */
+      if (count >= 8 && rows[i + count - 1] - rows[i] == count - 1) {
+        chunk.add_range(*slice.m_write->m_batch, rows[i], count);
+      } else {
+        for (size_t j = 0; j < count; ++j) {
+          chunk.add_row(slice.m_write->m_batch, rows[i + j]);
         }
+      }
+
+      i += count;
+      if (chunk.full() && !chunk.append_to(appender)) {
+        return (storage_appender_error(appender));
       }
     }
   }
 
-  if (!chunk.append_to(app)) {
-    return (storage_appender_error(app));
+  if (!chunk.append_to(appender)) {
+    return (storage_appender_error(appender));
   }
 
   /* Appended data is buffered; flushing it checks the rows and hands them
   to the transaction. Its result must be checked like any other. */
   UT_DEBUG_SYNC("storage.appender.before_flush");
-  if (duckdb_appender_flush(app) != DuckDBSuccess) {
-    return (storage_appender_error(app));
+
+  if (duckdb_appender_flush(appender) != DuckDBSuccess) {
+    return (storage_appender_error(appender));
   }
 
-  if (duckdb_appender_close(app) != DuckDBSuccess) {
-    return (storage_appender_error(app));
+  if (duckdb_appender_close(appender) != DuckDBSuccess) {
+    return (storage_appender_error(appender));
   }
 
   return (DB_SUCCESS);
@@ -2063,17 +2152,18 @@ db_status_t storage::append_context::append_partition(
     return (db_status_t(err.code(), "cannot create a data chunk"));
   }
 
-  duckdb_appender app = nullptr;
+  duckdb_appender appender = nullptr;
   if (duckdb_appender_create(m_session->connection(), nullptr,
-                             p->m_table_name.c_str(), &app) != DuckDBSuccess) {
-    const db_status_t err = storage_appender_error(app);
-    static_cast<void>(duckdb_appender_destroy(&app));
+                             p->m_table_name.c_str(),
+                             &appender) != DuckDBSuccess) {
+    const db_status_t err = storage_appender_error(appender);
+    static_cast<void>(duckdb_appender_destroy(&appender));
 
     return (err);
   }
 
-  const db_status_t err = storage_append_slices(chunk, app, slices);
-  static_cast<void>(duckdb_appender_destroy(&app));
+  const db_status_t err = storage_append_slices(chunk, appender, slices);
+  static_cast<void>(duckdb_appender_destroy(&appender));
 
   return (err);
 }
@@ -2258,6 +2348,35 @@ db_status_t storage::recover(const char *dir,
   return (open_wal(dir));
 }
 
+/** Pending rows across all tables that make a flush due. */
+static constexpr uint64_t STORAGE_FLUSH_ROWS = 204800;
+
+/** Add newly visible or retried writes to the next flush. */
+void storage::update_flush_triggers(write_counts_t added) {
+  using clock = std::chrono::steady_clock;
+
+  m_pending_flush.m_rows += added.m_rows;
+  m_pending_flush.m_bytes += added.m_bytes;
+
+  if (m_flush_deadline == clock::time_point::min()) {
+    return;
+  }
+
+  if (m_flush_deadline == clock::time_point::max()) {
+    m_flush_deadline =
+        clock::now() + std::chrono::milliseconds(m_options.m_flush_interval_ms);
+  }
+
+  const uint64_t threshold = m_options.m_flush_threshold_bytes;
+  if (m_pending_flush.m_rows >= STORAGE_FLUSH_ROWS ||
+      (threshold != 0 && m_pending_flush.m_bytes >= threshold)) {
+    m_flush_deadline = clock::time_point::min();
+    m_flusher_event.set();
+  }
+
+  return;
+}
+
 /** Replay one record after F into the memtable.
 REQUIRES: WAL recovery passes F + 1, F + 2, ... in order without a gap.
 @return DB_SUCCESS, DB_CORRUPTION, or the error of the failed step */
@@ -2278,15 +2397,18 @@ db_status_t storage::replay(void *ctx, batch_seq_t seq,
     return (err);
   }
 
-  if (const db_status_t err =
-          st.restore_write(*table, st.m_memtable, seq, plan,
-                           st.m_catalog.m_partition_duration_hours);
+  write_counts_t counts;
+  counts.m_rows = plan.m_batch.m_row_count;
+  if (const db_status_t err = st.restore_write(
+          *table, st.m_memtable, seq, plan,
+          st.m_catalog.m_partition_duration_hours, counts.m_bytes);
       !err.ok()) {
     return (err);
   }
 
   /* Replay is in order, so this never waits. */
   st.m_memtable->publish(seq);
+  st.update_flush_triggers(counts);
 
   return (DB_SUCCESS);
 }
@@ -2547,8 +2669,10 @@ void storage::publish_write_schema(db_table &table,
 /** Replay one write into the memtable, publishing any schema it adds. */
 db_status_t storage::restore_write(db_table &table, memtable *mt,
                                    batch_seq_t seq, ingest_plan_t &plan,
-                                   uint32_t default_partition_hours) {
-  if (const db_status_t err = table.reserve_write(mt, seq, plan); !err.ok()) {
+                                   uint32_t default_partition_hours,
+                                   uint64_t &data_bytes) {
+  if (const db_status_t err = table.reserve_write(mt, seq, plan, data_bytes);
+      !err.ok()) {
     return (err);
   }
 
@@ -2711,6 +2835,9 @@ class storage::write_context final : private ut_noncopyable {
   std::string m_payload;
 
   /* ================= Protected by storage::m_write_mutex ================= */
+
+  /** Column bytes captured when the memtable accepted this batch. */
+  uint64_t m_data_bytes{0};
 
   /** The leader has completed or rejected this write. */
   bool m_done{false};
@@ -2888,8 +3015,8 @@ db_status_t storage::reserve_write(write_context &w) {
   ut_ad(table->m_partition_duration_hours != 0 || w.m_table_lock.exclusive());
 
   /* Allocate and validate before accepting a record into the WAL queue. */
-  if (const db_status_t err =
-          table->reserve_write(m_memtable, m_next_seq, w.m_plan);
+  if (const db_status_t err = table->reserve_write(m_memtable, m_next_seq,
+                                                   w.m_plan, w.m_data_bytes);
       !err.ok()) {
     return (err);
   }
@@ -2920,7 +3047,8 @@ void storage::complete_writes(size_t count, const db_status_t &status) {
 
 /** Publish every new schema of the group, then the group's last sequence, as
 one snapshot version. */
-void storage::publish_write_group(size_t count, batch_seq_t last_seq) {
+void storage::publish_write_group(size_t count, batch_seq_t last_seq,
+                                  write_counts_t counts) {
   ut_ad(m_write_mutex.is_owned());
   ut_ad(m_snapshot_mutex.is_owned());
 
@@ -2943,6 +3071,8 @@ void storage::publish_write_group(size_t count, batch_seq_t last_seq) {
   }
 
   m_memtable->publish(last_seq);
+  update_flush_triggers(counts);
+
   advance_snapshot_version();
 
   return;
@@ -2950,7 +3080,7 @@ void storage::publish_write_group(size_t count, batch_seq_t last_seq) {
 
 /** Publish or fail the active group after WAL I/O finishes. */
 void storage::finish_write_group(size_t count, batch_seq_t last_seq,
-                                 db_status_t result) {
+                                 db_status_t result, write_counts_t counts) {
   ut_ad(m_write_mutex.is_owned());
   ut_a(m_write_active);
   ut_ad(count > 0 && count <= m_writes.size());
@@ -2963,7 +3093,7 @@ void storage::finish_write_group(size_t count, batch_seq_t last_seq,
     /* The WAL succeeded after another operation stopped publication. */
     result = m_status.with_code(DB_OUTCOME_UNKNOWN);
   } else {
-    publish_write_group(count, last_seq);
+    publish_write_group(count, last_seq, counts);
   }
 
   complete_writes(count, result);
@@ -2975,7 +3105,8 @@ void storage::finish_write_group(size_t count, batch_seq_t last_seq,
 
 /** Select a bounded queue prefix; a single large write still makes progress.
 Queued writes keep the record payloads alive until the group completes. */
-batch_seq_t storage::build_write_group(std::vector<wal_record_t> &records) {
+batch_seq_t storage::build_write_group(std::vector<wal_record_t> &records,
+                                       write_counts_t &counts) {
   ut_ad(m_write_mutex.is_owned());
   ut_a(!m_write_active);
   ut_a(!m_writes.empty());
@@ -3001,6 +3132,8 @@ batch_seq_t storage::build_write_group(std::vector<wal_record_t> &records) {
     records.push_back(record);
 
     bytes += record_bytes;
+    counts.m_rows += next->m_point_count;
+    counts.m_bytes += next->m_data_bytes;
   }
 
   ut_ad(!records.empty());
@@ -3029,7 +3162,8 @@ db_status_t storage::commit_write(write_context &w) {
     } else {
       /* This writer is now the leader and selects the next group to commit. */
       std::vector<wal_record_t> records;
-      const batch_seq_t first_seq = build_write_group(records);
+      write_counts_t counts;
+      const batch_seq_t first_seq = build_write_group(records, counts);
 
       m_write_active = true;
 
@@ -3051,8 +3185,8 @@ db_status_t storage::commit_write(write_context &w) {
 
       lock.lock();
 
-      finish_write_group(records.size(), first_seq + records.size() - 1,
-                         status);
+      finish_write_group(records.size(), first_seq + records.size() - 1, status,
+                         counts);
     }
 
     if (!m_writes.empty()) {
@@ -3178,7 +3312,7 @@ db_status_t storage::purge_wal() {
 }
 
 /** Store visible writes and retire their memtable entries. */
-db_status_t storage::flush_low(flush_info_t &info) {
+db_status_t storage::flush_low(flush_info_t &info, batch_seq_t through) {
   ut_ad(m_flush_mutex.is_owned());
 
   if (const db_status_t err = status(); !err.ok()) {
@@ -3188,7 +3322,7 @@ db_status_t storage::flush_low(flush_info_t &info) {
   /* Later publications belong to the next flush. The flush mutex keeps this
   prefix alive until it is committed and retired. */
   std::vector<const batch_t *> entries;
-  const batch_seq_t base_seq = m_memtable->collect_unflushed(entries);
+  const batch_seq_t base_seq = m_memtable->collect_unflushed(entries, through);
 
   /* The memtable and the storage must agree on F. */
   ut_a(base_seq == m_catalog.m_flushed_seq);
@@ -3282,9 +3416,31 @@ db_status_t storage::flush(flush_info_t &info) {
 
   ut_lock_guard_t flush(m_flush_mutex);
 
-  const db_status_t err = flush_low(info);
-  if (err.code() != DB_OUT_OF_MEMORY) {
-    /* An OOM rollback frees no memtable capacity. */
+  write_counts_t collected;
+  std::chrono::steady_clock::time_point deadline;
+  batch_seq_t through;
+  {
+    ut_lock_guard_t lock(m_write_mutex);
+    if (!m_status.ok()) {
+      return (status_low());
+    }
+    memtable::stats_t mt;
+    m_memtable->stats(mt);
+    through = mt.m_visible_seq;
+    collected = std::exchange(m_pending_flush, {});
+    deadline = std::exchange(m_flush_deadline,
+                             std::chrono::steady_clock::time_point::max());
+  }
+
+  const db_status_t err = flush_low(info, through);
+  if (err.code() == DB_OUT_OF_MEMORY) {
+    /* The transaction rolled back. Preserve the original age and counts
+    together with any writes published while this flush was in flight. */
+    ut_lock_guard_t lock(m_write_mutex);
+    update_flush_triggers(collected);
+    m_flush_deadline = std::min(m_flush_deadline, deadline);
+  } else if (info.m_writes > 0) {
+    /* An empty flush freed no capacity for waiting writers. */
     m_memtable_space_event.set();
   }
 
@@ -3336,16 +3492,35 @@ bool storage::flusher_wait(bool backoff) {
       std::chrono::milliseconds(m_options.m_flush_interval_ms);
 
   for (;;) {
-    m_flusher_event.wait_for(deadline - std::chrono::steady_clock::now());
-    m_flusher_event.reset();
+    auto wake = deadline;
+    if (!backoff) {
+      ut_lock_guard_t lock(m_write_mutex);
+      /* The oldest pending write can fall due before the next tick. */
+      wake = std::min(wake, m_flush_deadline);
+    }
+    /* Consume a retained notification even when the deadline is already due. */
+    const auto now = std::chrono::steady_clock::now();
+    const auto now_to_wake =
+        wake > now ? wake - now : std::chrono::steady_clock::duration::zero();
+    const bool signaled = m_flusher_event.wait_for(now_to_wake);
+    if (signaled) {
+      m_flusher_event.reset();
+    }
 
     ut_read_lock<> lock(m_snapshot_mutex);
     if (m_flusher_stop_requested) {
       return (false);
     }
 
-    if (!backoff || std::chrono::steady_clock::now() >= deadline) {
+    const auto after_wait = std::chrono::steady_clock::now();
+    if (after_wait >= deadline) {
       return (true);
+    }
+    if (!backoff) {
+      ut_lock_guard_t writes(m_write_mutex);
+      if (signaled || after_wait >= m_flush_deadline) {
+        return (true);
+      }
     }
   }
 }

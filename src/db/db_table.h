@@ -108,7 +108,8 @@ class db_table final : private ut_noncopyable {
                              schema_ref_t &out) const;
 
   /** Reserve the batch and register its immutable schema before WAL I/O. */
-  db_status_t reserve_write(memtable *mt, batch_seq_t seq, ingest_plan_t &plan);
+  db_status_t reserve_write(memtable *mt, batch_seq_t seq, ingest_plan_t &plan,
+                            uint64_t &data_bytes);
 
   void register_schema(schema_ref_t schema);
 

@@ -37,6 +37,7 @@
 #include "test_fixture.h"
 #include "test_memtable.h"
 #include "test_point.h"
+#include "test_storage_access.h"
 #include "test_util.h"
 #include "ut.h"
 #include "wal.h"
@@ -723,6 +724,7 @@ static void test_sql_creation_race() {
   db *database = nullptr;
   REQUIRE(db_open(dir.m_path, &options, &database).ok());
 
+  db_test_access::stop_flusher(*database);
   CHECK(write_id(*database, 1).ok());
 
   write_gate_t paused;
@@ -882,6 +884,9 @@ static void test_queued_writes(write_failure_t failure) {
   CHECK(pending.m_live_writes == count + 1 && pending.m_visible_seq == 1);
   CHECK(finished.load() == 0);
   CHECK(!group_published());
+  auto &st = db_test_access::storage_handle(*database);
+  const auto before = storage_test_access::pending_flush(st);
+  CHECK(before.m_rows == 1 && before.m_bytes == 18);
 
   db_status_t storage_failure;
 
@@ -929,6 +934,8 @@ static void test_queued_writes(write_failure_t failure) {
     CHECK(log_stats.m_records == count + 1);
     CHECK(log_stats.m_groups == 3);
     CHECK(stats.m_visible_seq == count + 1);
+    const auto after = storage_test_access::pending_flush(st);
+    CHECK(after.m_rows == count + 1 && after.m_bytes == (count + 1) * 18);
   } else {
     CHECK(statuses[0].code() == DB_OUTCOME_UNKNOWN);
 
@@ -971,6 +978,10 @@ static void test_queued_writes(write_failure_t failure) {
 
     db_test_access::memtable_handle(*database).stats(pending);
     CHECK(pending.m_visible_seq == 1);
+    if (failure == write_failure_t::WAL) {
+      const auto after = storage_test_access::pending_flush(st);
+      CHECK(after.m_rows == before.m_rows && after.m_bytes == before.m_bytes);
+    }
   }
 
   query_rows_t rows;

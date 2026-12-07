@@ -1,6 +1,8 @@
 # Build directories; builds must be out of the source tree.
 /build*/
 /.ccache/
+/go.work
+/go.work.sum
 
 # Editors and OS.
 .DS_Store

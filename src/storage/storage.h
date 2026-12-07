@@ -78,6 +78,7 @@
 
 #include <pthread.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -282,11 +283,15 @@ class storage final : private ut_noncopyable {
     waits. */
     uint64_t m_memtable_limit_bytes{0};
 
+    /** Pending column bytes that trigger a flush; 0 disables this trigger. */
+    uint64_t m_flush_threshold_bytes{0};
+
     /** Size at which the WAL starts a new file, in bytes. */
     uint64_t m_wal_file_size_bytes{WAL_DEFAULT_FILE_SIZE_BYTES};
 
-    /** Idle wait between background passes, in milliseconds; greater than 0. */
-    uint32_t m_flush_interval_ms{200};
+    /** Pending write age and maintenance interval, in milliseconds; greater
+    than 0. */
+    uint32_t m_flush_interval_ms{1000};
 
     /** Maximum wait for each table or namespace lock, in milliseconds; 0 waits
     indefinitely. */
@@ -520,7 +525,8 @@ class storage final : private ut_noncopyable {
   /** Restore a WAL batch and expose its schema to the next record. */
   db_status_t restore_write(db_table &table, memtable *mt, batch_seq_t seq,
                             ingest_plan_t &plan,
-                            uint32_t default_partition_hours);
+                            uint32_t default_partition_hours,
+                            uint64_t &data_bytes);
 
   /** Restore a persistent name with no column directory before WAL replay.
   @param[out] out  permanent slot reserved for the name
@@ -569,6 +575,15 @@ class storage final : private ut_noncopyable {
 
   /** State retained while one write plans, queues and commits. */
   class write_context;
+
+  /** Row count and column data bytes of published batches. */
+  struct write_counts_t {
+    uint64_t m_rows{0};
+    uint64_t m_bytes{0};
+  };
+
+  /** Add pending rows and bytes and wake the flusher when it is due. */
+  void update_flush_triggers(write_counts_t added);
 
   /** Replay one recovered WAL payload into the memtable. */
   static db_status_t replay(void *context, batch_seq_t seq,
@@ -622,19 +637,21 @@ class storage final : private ut_noncopyable {
   The output vector must be empty.
   The write mutex must be held; queued writes keep the payloads alive.
   @return the sequence of the first record in the group */
-  batch_seq_t build_write_group(std::vector<wal_record_t> &records);
+  batch_seq_t build_write_group(std::vector<wal_record_t> &records,
+                                write_counts_t &counts);
 
   /** Complete the selected writes after WAL I/O finishes. */
   void complete_writes(size_t count, const db_status_t &status);
 
   /** Publish the group's schemas and visible sequence under snapshot X and the
   write mutex. */
-  void publish_write_group(size_t count, batch_seq_t last_seq);
+  void publish_write_group(size_t count, batch_seq_t last_seq,
+                           write_counts_t counts);
 
   /** Publish or fail only the active WAL group after its I/O has returned;
   the caller wakes the next head. */
   void finish_write_group(size_t count, batch_seq_t last_seq,
-                          db_status_t result);
+                          db_status_t result, write_counts_t counts);
 
   /** Wait for the group commit of a reserved write, then make it visible.
   @retval DB_SUCCESS logged and visible
@@ -648,7 +665,7 @@ class storage final : private ut_noncopyable {
   /** Store the visible, unflushed prefix. The caller holds m_flush_mutex.
   @return DB_SUCCESS, a rolled-back preparation error, DB_CORRUPTION, DB_FENCED,
     or DB_OUTCOME_UNKNOWN after commit or rollback cannot be confirmed */
-  db_status_t flush_low(flush_info_t &info);
+  db_status_t flush_low(flush_info_t &info, batch_seq_t through);
 
   /** Wait for a wakeup or the interval; backoff ignores early writer wakeups.
   @return false if the flusher must stop */
@@ -796,6 +813,13 @@ class storage final : private ut_noncopyable {
   Taken after table S/X and the snapshot lock when both are needed. Released
   during WAL I/O. */
   ut_mutex_t m_write_mutex;
+
+  /** Published writes since the last prefix collected by flush_low(). */
+  write_counts_t m_pending_flush;
+
+  /** Deadline for pending writes; min means due now, max means none pending. */
+  std::chrono::steady_clock::time_point m_flush_deadline{
+      std::chrono::steady_clock::time_point::max()};
 
   /** Database status; initially successful, then retains the first fatal error.
   A failure rejects new writes, queries and maintenance until reopen;

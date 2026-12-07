@@ -203,8 +203,8 @@ struct crc32c_table_t {
 
 #ifdef UT_HAVE_X86_CRC32C
 /** Update an uncomplemented CRC with SSE4.2, allowing unaligned input. */
-__attribute__((target("sse4.2")))
-static uint32_t ut_crc32c_x86(const unsigned char *p, size_t len, uint32_t c) {
+static __attribute__((target("sse4.2"))) uint32_t
+ut_crc32c_x86(const unsigned char *p, size_t len, uint32_t c) {
   while (len >= sizeof(uint64_t)) {
     uint64_t word;
     std::memcpy(&word, p, sizeof(word));

@@ -198,6 +198,17 @@ export PKG_CONFIG_PATH=/opt/pulseten/lib/pkgconfig
 go build -tags pulseten_use_pkgconfig
 ```
 
+To test the default Go linker with local archives, create a workspace at the repository root. For example, on macOS arm64:
+
+```sh
+cmake --build build --target pulseten_go_archives
+python3 scripts/go_module.py darwin-arm64 build/go-archives build/go-module/darwin-arm64
+go work init ./go ./build/go-module/darwin-arm64
+(cd go && go test ./...)
+```
+
+After native changes, rerun the build and packaging commands. An existing workspace can add the two modules with `go work use`.
+
 ## Documentation
 
 - [docs/guide.md](docs/guide.md): The user guide, covering the data model, writing, querying, SQL tables, retention, durability and operation.

@@ -24,6 +24,27 @@ class storage_test_access final {
  public:
   storage_test_access() = delete;
 
+  /** Inspect visible rows and bytes awaiting the next flush. */
+  static auto pending_flush(storage &st) {
+    ut_lock_guard_t lock(st.m_write_mutex);
+
+    return (st.m_pending_flush);
+  }
+
+  /** Run one wait on a due storage instance before its worker starts. */
+  static bool consume_due_notification(storage &st) {
+    return (st.flusher_wait(false) &&
+            !st.m_flusher_event.wait_for(std::chrono::nanoseconds::zero()));
+  }
+
+  /** Observe the row/byte trigger independently of elapsed time. */
+  static bool size_flush_due(storage &st) {
+    ut_lock_guard_t lock(st.m_write_mutex);
+
+    return (st.m_flush_deadline ==
+            std::chrono::steady_clock::time_point::min());
+  }
+
   /** Inspect table lock state in concurrency tests. */
   static ut_rwlock &lock(db_table &table) { return (table.m_table_lock); }
 
@@ -84,7 +105,9 @@ class storage_test_access final {
   static db_status_t restore_write(storage &st, db_table &table, memtable *mt,
                                    batch_seq_t seq, ingest_plan_t &plan,
                                    uint32_t default_partition_hours) {
-    return (st.restore_write(table, mt, seq, plan, default_partition_hours));
+    uint64_t data_bytes;
+    return (st.restore_write(table, mt, seq, plan, default_partition_hours,
+                             data_bytes));
   }
 
   /** Exercise idempotent cleanup without changing the production interface. */

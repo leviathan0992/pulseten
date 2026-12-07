@@ -260,12 +260,13 @@ static void test_options(void) {
   pulseten_options_init(&options);
 
   CHECK(options.m_create_if_missing == 1);
-  CHECK(options.m_flush_interval_ms == 200);
+  CHECK(options.m_flush_interval_ms == 1000);
   CHECK(options.m_write_lock_timeout_ms == 0);
   CHECK(options.m_partition_duration_hours == 24);
   CHECK(options.m_retention_hours == 0);
   CHECK(options.m_wal_sync == 0);
   CHECK(options.m_memtable_limit_bytes > 0);
+  CHECK(options.m_memtable_flush_percent == 50);
 
   return;
 }
@@ -1577,6 +1578,14 @@ static void test_open_invalid_options(void) {
   pulseten_db_t *db = NULL;
 
   const char *path = path_of("invalid-options");
+  pulseten_options_init(&options);
+  options.m_memtable_flush_percent = 0;
+  CHECK(pulseten_open(path, &options, &db) == PULSETEN_INVALID_ARGUMENT);
+  CHECK(db == NULL && access(path, F_OK) != 0);
+  options.m_memtable_flush_percent = 101;
+  CHECK(pulseten_open(path, &options, &db) == PULSETEN_INVALID_ARGUMENT);
+  CHECK(db == NULL && access(path, F_OK) != 0);
+
   pulseten_options_init(&options);
   options.m_flush_interval_ms = 0;
   CHECK(pulseten_open(path, &options, &db) == PULSETEN_INVALID_ARGUMENT);

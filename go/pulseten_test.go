@@ -114,6 +114,28 @@ func queryAll(t *testing.T, db *DB, sql string) [][]any {
 	return all
 }
 
+// TestMemtableFlushPercent checks the default, the C conversion and the
+// rejection of 0.
+func TestMemtableFlushPercent(t *testing.T) {
+	opts := DefaultOptions()
+	if opts.MemtableFlushPercent != 50 {
+		t.Fatalf("default flush percent = %d, want 50", opts.MemtableFlushPercent)
+	}
+	opts.MemtableFlushPercent = 75
+	c, err := opts.toC()
+	if err != nil || c.m_memtable_flush_percent != 75 {
+		t.Fatalf("flush percent conversion = %d, err = %v", c.m_memtable_flush_percent, err)
+	}
+	opts.MemtableFlushPercent = 0
+	db, err := Open(filepath.Join(t.TempDir(), "invalid"), &opts)
+	if db != nil {
+		db.Close()
+	}
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("zero flush percent: %v", err)
+	}
+}
+
 // TestWALSyncOptions checks the default and both C option conversions, then
 // reopens unflushed writes with the other sync mode.
 func TestWALSyncOptions(t *testing.T) {

@@ -173,10 +173,10 @@ typedef struct {
   /** Nonzero allows a new database to be created. Default: 1. */
   int m_create_if_missing;
 
-  /** Idle wait between background passes, in milliseconds; must be greater
-  than 0. Default: 200. Flush work, expiry and scheduling add to elapsed time;
-  writers waiting for memtable capacity may wake the thread sooner. After a
-  safely rolled-back flush OOM, retries wait a full interval. */
+  /** Longest wait, in milliseconds, before pending writes are flushed; also
+  the maintenance and flush OOM retry interval. Default: 1000. Must be
+  positive. A flush is due sooner at 204800 pending rows across all tables or
+  the byte threshold set by m_memtable_flush_percent. */
   uint32_t m_flush_interval_ms;
 
   /** Maximum wait, in milliseconds, for each table or namespace lock taken by
@@ -234,6 +234,10 @@ typedef struct {
   PULSETEN_MAX_DUCKDB_THREADS. Applies only to this open. This does not bound
   total process threads or DuckDB's separate async threads. */
   uint32_t m_duckdb_threads;
+
+  /** Percentage of m_memtable_limit_bytes that wakes the background flusher.
+  Range 1 to 100, default 50. A zero byte limit disables this trigger. */
+  uint32_t m_memtable_flush_percent;
 } pulseten_options_t;
 
 /** Fill options with the defaults.

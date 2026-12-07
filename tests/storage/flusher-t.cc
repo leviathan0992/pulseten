@@ -37,6 +37,7 @@
 #include "test_db_access.h"
 #include "test_fixture.h"
 #include "test_point.h"
+#include "test_storage_access.h"
 #include "test_util.h"
 #include "ut.h"
 
@@ -70,7 +71,8 @@ static void test_interval_flush() {
     CHECK(write_id(*database, v).ok());
   }
 
-  /* No db::flush() call: the interval stores everything. */
+  /* No db::flush() call: the writes are stored once the oldest has waited
+  the interval. */
   CHECK(wait_until_flushed(*database, 3000));
 
   /* The memtable empties inside the flush, but the pass counts it only after
@@ -99,6 +101,166 @@ static void test_interval_flush() {
   CHECK(all_ids(*database).size() == 10);
 
   db_close(database);
+
+  return;
+}
+
+/** Published rows across tables and partitions share one flush threshold. */
+static void test_memtable_row_trigger() {
+  test_dir_t dir;
+  db::options_t options = *deferred_flush_options();
+  options.m_memtable_limit_bytes = 0;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+  db_test_access::stop_flusher(*database);
+  const auto f = field_int("id", 1);
+  constexpr uint32_t batch_rows = 51200;
+  std::vector<ingest_point_t> points(batch_rows, point(-1, nullptr, 0, &f, 1));
+  const auto write = [&](const char *table, uint32_t count) {
+    REQUIRE(database->write(table, 1, points.data(), count).ok());
+  };
+  write("b", batch_rows);
+  write("a", batch_rows);
+  write("a", batch_rows);
+  /* The middle row lands in the next daily partition; it still counts
+  toward the same total. */
+  points[batch_rows / 2].m_time_us = 1;
+  write("a", batch_rows - 1);
+  CHECK(!storage_test_access::size_flush_due(
+      db_test_access::storage_handle(*database)));
+  db_close(database);
+
+  /* Recover 204799 rows and keep them pending through a failed flush. */
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+  db_test_access::stop_flusher(*database);
+  auto &st = db_test_access::storage_handle(*database);
+  CHECK(!storage_test_access::size_flush_due(st));
+  db::flush_info_t info;
+  ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
+  REQUIRE(database->flush(info).code() == DB_OUT_OF_MEMORY);
+  write("a", 1);
+  CHECK(storage_test_access::size_flush_due(st));
+  REQUIRE(database->flush(info).ok());
+  CHECK(info.m_rows == 204800);
+  write("a", 1);
+  CHECK(!storage_test_access::size_flush_due(st));
+  db_close(database);
+
+  return;
+}
+
+/** A size trigger raised by WAL replay is consumed on the first due wait. */
+static void test_replay_flusher_notification() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  REQUIRE(write_id(*database, 1).ok());
+  db_close(database);
+
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 24, &st).ok());
+  storage::runtime_options_t options;
+  options.m_flush_threshold_bytes = 1;
+  REQUIRE(st->recover(dir.m_path, options).ok());
+  REQUIRE(storage_test_access::size_flush_due(*st));
+  CHECK(storage_test_access::consume_due_notification(*st));
+  storage::destroy(st);
+
+  return;
+}
+
+/** Two BIGINT-sized columns use 18 bytes per row including validity.
+The second write reaches exactly half the capacity, below writer backpressure.
+*/
+static void test_half_capacity_trigger() {
+  test_dir_t dir;
+  auto options = *deferred_flush_options();
+  options.m_memtable_limit_bytes = 72;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+  const auto f = field_int("id", 1);
+  const auto p = point(0, nullptr, 0, &f, 1);
+  REQUIRE(database->write("a", 1, &p, 1).ok());
+  CHECK(!wait_until_flushed(*database, 100));
+  REQUIRE(database->write("b", 1, &p, 1).ok());
+  CHECK(wait_until_flushed(*database, 500));
+  db::stats_t stats;
+  database->stats(stats);
+  CHECK(stats.m_throttled_writes == 0);
+  db_close(database);
+
+  return;
+}
+
+/** A writer waiting on reserved bytes wakes a flush of the visible prefix. */
+static void test_capacity_wakeup_flushes_visible_prefix() {
+  test_dir_t dir;
+  auto options = *deferred_flush_options();
+  options.m_memtable_limit_bytes = 54;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+
+  /* One visible row uses 18 bytes, below the 27-byte flush threshold. */
+  const auto field = field_int("id", 1);
+  const auto row = point(0, nullptr, 0, &field, 1);
+  const ingest_point_t batch[] = {row, row};
+  REQUIRE(database->write("k", 1, &row, 1).ok());
+
+  /* Hold the next 36 bytes in the memtable before WAL publication. */
+  ut_event_t reserved, resume_wal, admitted;
+  ut_debug_global().set(
+      "db.before_wal",
+      [&] {
+        reserved.set();
+        resume_wal.wait();
+      },
+      1);
+  db_status_t batch_status, row_status;
+  std::thread writer([&] { batch_status = database->write("k", 1, batch, 2); });
+  CHECK(reserved.wait_for(std::chrono::seconds(5)));
+
+  ut_debug_global().set("db.before_reserve_write", [&] { admitted.set(); }, 1);
+  std::thread waiter([&] { row_status = database->write("k", 1, &row, 1); });
+  CHECK(admitted.wait_for(std::chrono::seconds(5)));
+  db::stats_t stats;
+  database->stats(stats);
+  CHECK(stats.m_throttled_writes == 1);
+  CHECK(stats.m_flushed_seq == 1 && stats.m_visible_seq == 1);
+
+  resume_wal.set();
+  writer.join();
+  waiter.join();
+  CHECK(batch_status.ok() && row_status.ok());
+  db_close(database);
+
+  return;
+}
+
+/** A 25% threshold on 145 bytes rounds up to 37. Each write adds 18 bytes. */
+static void test_flush_percent() {
+  test_dir_t dir;
+  auto options = *deferred_flush_options();
+  options.m_memtable_flush_percent = 25;
+  CHECK(options.flush_threshold_bytes() == 0);
+  options.m_memtable_limit_bytes = 145;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+  db_test_access::stop_flusher(*database);
+  auto &st = db_test_access::storage_handle(*database);
+  const auto field = field_int("id", 1);
+  const auto pt = point(0, nullptr, 0, &field, 1);
+  REQUIRE(database->write("k", 1, &pt, 1).ok());
+  REQUIRE(database->write("k", 1, &pt, 1).ok());
+  CHECK(!storage_test_access::size_flush_due(st));
+  REQUIRE(database->write("k", 1, &pt, 1).ok());
+  CHECK(storage_test_access::size_flush_due(st));
+  db_close(database);
+
+  options.m_memtable_limit_bytes = UINT64_MAX;
+  options.m_memtable_flush_percent = 1;
+  CHECK(options.flush_threshold_bytes() == UINT64_MAX / 100 + 1);
+  options.m_memtable_flush_percent = 100;
+  CHECK(options.flush_threshold_bytes() == UINT64_MAX);
 
   return;
 }
@@ -268,6 +430,9 @@ static db *open_expiry_db(const test_dir_t &dir) {
 
   options.m_retention_hours = 1 * 24;
   options.m_flush_interval_ms = 10 * 60 * 1000;
+  /* A one-byte limit makes each write due at once, so the pass that
+  wake_expiry_db() wakes stores it. */
+  options.m_memtable_limit_bytes = 1;
   CHECK(db_open(dir.m_path, &options, &database).ok());
 
   return (database);
@@ -655,7 +820,10 @@ static void test_throttle_flush_oom() {
 static void test_close_after_flush_oom() {
   test_dir_t dir;
   db *database = nullptr;
-  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  auto options = *deferred_flush_options();
+  /* A one-byte limit makes the write due, so the woken pass tries to flush. */
+  options.m_memtable_limit_bytes = 1;
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
 
   ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY, -1);
   CHECK(write_id(*database, 1).ok());
@@ -828,6 +996,7 @@ static void test_progress_before_wait() {
     db *database = nullptr;
     CHECK(db_open(dir.m_path, &options, &database).ok());
 
+    db_test_access::stop_flusher(*database);
     const ingest_field_t f = field_int("v", 1);
     const ingest_point_t p = point(ut_now_us(), nullptr, 0, &f, 1);
     CHECK(database->write("m", 1, &p, 1).ok());
@@ -867,6 +1036,12 @@ static void test_progress_before_wait() {
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"interval_flush", test_interval_flush},
+      {"memtable_row_trigger", test_memtable_row_trigger},
+      {"replay_flusher_notification", test_replay_flusher_notification},
+      {"half_capacity_trigger", test_half_capacity_trigger},
+      {"capacity_wakeup_flushes_visible_prefix",
+       test_capacity_wakeup_flushes_visible_prefix},
+      {"flush_percent", test_flush_percent},
       {"flush_count_when_expiry_fails", test_flush_count_when_expiry_fails},
       {"flush_failure_skips_expiry/plain",
        [] { test_flush_failure_skips_expiry(false); }},

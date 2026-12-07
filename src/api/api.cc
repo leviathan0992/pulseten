@@ -279,6 +279,7 @@ void pulseten_options_init(pulseten_options_t *options) {
   options->m_flush_interval_ms = defaults.m_flush_interval_ms;
   options->m_write_lock_timeout_ms = defaults.m_write_lock_timeout_ms;
   options->m_memtable_limit_bytes = defaults.m_memtable_limit_bytes;
+  options->m_memtable_flush_percent = defaults.m_memtable_flush_percent;
   options->m_wal_file_size_bytes = defaults.m_wal_file_size_bytes;
   options->m_partition_duration_hours = defaults.m_partition_duration_hours;
   options->m_retention_hours = defaults.m_retention_hours;
@@ -307,6 +308,7 @@ pulseten_status_t pulseten_open(const char *dir,
     db_options.m_flush_interval_ms = options->m_flush_interval_ms;
     db_options.m_write_lock_timeout_ms = options->m_write_lock_timeout_ms;
     db_options.m_memtable_limit_bytes = options->m_memtable_limit_bytes;
+    db_options.m_memtable_flush_percent = options->m_memtable_flush_percent;
     db_options.m_wal_file_size_bytes = options->m_wal_file_size_bytes;
     db_options.m_partition_duration_hours = options->m_partition_duration_hours;
     db_options.m_retention_hours = options->m_retention_hours;

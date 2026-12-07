@@ -460,6 +460,7 @@ void ingest_planner::init_batch(uint32_t n, batch_t &batch) const {
 void ingest_planner::fill_row(const ingest_point_t &pt, uint32_t r,
                               size_t &next, batch_t &batch) const {
   batch_column_t &time_col = batch.m_columns[0];
+
   time_col.m_integers[r] = pt.m_time_us;
   time_col.m_nulls[r] = 0;
 
@@ -477,20 +478,20 @@ void ingest_planner::fill_row(const ingest_point_t &pt, uint32_t r,
     switch (v.m_data_type) {
       case data_type_t::BOOLEAN:
         col.m_booleans[r] = v.m_boolean ? 1 : 0;
-        break;
 
+        break;
       case data_type_t::BIGINT:
         col.m_integers[r] = v.m_integer;
-        break;
 
+        break;
       case data_type_t::DOUBLE:
         col.m_doubles[r] = v.m_double;
-        break;
 
+        break;
       case data_type_t::VARCHAR:
         col.m_string_data.append(v.m_string);
-        break;
 
+        break;
       case data_type_t::TIMESTAMP:
         ut_error;
     }
@@ -550,6 +551,7 @@ db_status_t ingest_planner::plan(const std::string *table_name,
 
   if (m_base_columns.empty()) {
     schema_column_t time_col;
+
     time_col.m_id = 0;
     time_col.m_name = SCHEMA_TIME_COLUMN_NAME;
     time_col.m_column_type = column_type_t::TIME;
@@ -578,6 +580,7 @@ db_status_t ingest_planner::plan(const std::string *table_name,
   /* Second pass: fill the batch. */
   batch_t &batch = m_plan->m_batch;
   batch.m_table_name = *table_name;
+
   init_batch(n_points, batch);
 
   size_t next = 0;
@@ -599,6 +602,7 @@ db_status_t ingest_plan(const schema_t *schema, const std::string *table_name,
                         ingest_plan_t &plan) {
   ut_a(schema == nullptr || schema->m_name == *table_name);
   ut_ad(points != nullptr && n_points > 0 && n_points <= INGEST_MAX_POINTS);
+
   plan = ingest_plan_t();
 
   ingest_planner planner(schema, plan);

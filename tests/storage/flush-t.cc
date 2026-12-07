@@ -40,6 +40,58 @@
 #include "ut_debug.h"
 #include "wal.h"
 
+/** Round-trip dense vectors across chunk boundaries, with sparse rows from
+the same partition before and after the dense range. */
+static void test_dense_range() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  const auto old = field_int("id", -1);
+  const auto initial = point(0, nullptr, 0, &old, 1);
+  REQUIRE(database->write("m", 1, &initial, 1).ok());
+
+  constexpr size_t n = 4111;
+  std::vector<ingest_field_t> fields(4 * n);
+  std::vector<ingest_point_t> points(n);
+  for (size_t i = 0; i < n; ++i) {
+    auto *f = &fields[4 * i];
+    f[0] = field_int("id", i);
+    f[1] = field_double("v", i + 0.5);
+    f[2] = field_bool("flag", i % 2 == 0);
+    f[3] = field_str("s", i % 2 == 0 ? "" : "value");
+    points[i] = point(i, nullptr, 0, f, i == n - 2 ? 3 : 4);
+  }
+  REQUIRE(database->write("m", 1, points.data(), points.size()).ok());
+  db::flush_info_t flushed;
+  REQUIRE(database->flush(flushed).ok());
+  CHECK(flushed.m_writes == 2);
+  CHECK(flushed.m_rows == n + 1);
+  db_close(database);
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+  CHECK(test_flushed_seq(*database) == 2);
+  test_query_t result;
+  REQUIRE(query_all(*database,
+                    "SELECT count(*), count(*) FILTER (WHERE "
+                    "((id = -1 AND epoch_us(time) = 0 AND v IS NULL AND flag "
+                    "IS NULL AND s IS NULL) OR "
+                    "(epoch_us(time) = id AND v = id + 0.5 AND flag = (id % 2 "
+                    "= 0) AND s IS NOT DISTINCT FROM "
+                    "CASE WHEN id = 4109 THEN NULL WHEN flag THEN '' ELSE "
+                    "'value' END))), count(DISTINCT id), min(id), max(id) "
+                    "FROM m",
+                    result)
+              .ok());
+  REQUIRE(result.m_rows.size() == 1);
+  CHECK(result.m_rows[0][0].m_integer == n + 1);
+  CHECK(result.m_rows[0][1].m_integer == n + 1);
+  CHECK(result.m_rows[0][2].m_integer == n + 1);
+  CHECK(result.m_rows[0][3].m_integer == -1);
+  CHECK(result.m_rows[0][4].m_integer == n - 1);
+  db_close(database);
+
+  return;
+}
+
 /** A flush stores every visible write, and reopening replays only the writes
 after F. */
 static void test_flush_and_reopen() {
@@ -707,6 +759,7 @@ static void test_snapshot_partitions() {
 /** Run flush ordering, snapshot and failure tests. */
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
+      {"dense_range", test_dense_range},
       {"cleanup_failure", test_cleanup_failure},
       {"close_purges_stored_wal", test_close_purges_stored_wal},
       {"flush_and_reopen", test_flush_and_reopen},
