@@ -47,6 +47,12 @@ set(ENABLE_EXTENSION_LOAD OFF CACHE BOOL "" FORCE)
 set(ENABLE_BUILTIN_HTTPLIB OFF CACHE BOOL "" FORCE)
 set(STATICALLY_LINK_EXTENSIONS "core_functions" CACHE STRING "" FORCE)
 set(DUCKDB_CAPABILITIES "none" CACHE STRING "" FORCE)
+
+# DuckDB's default CLI profile builds Release for x86-64-v3 (AVX2) on Linux,
+# which faults on older and low-power x86 CPUs. EXTENSION targets x86-64-v2.
+# Not forced: -DDUCKDB_OPTIMIZATION_PROFILE=CLI or -DNATIVE_ARCH=ON override.
+set(DUCKDB_OPTIMIZATION_PROFILE "EXTENSION" CACHE STRING
+    "DuckDB Release architecture profile: CLI, EXTENSION, or NONE")
 set(PULSETEN_SANITIZE "" CACHE STRING "Sanitizers for PulseTen code only")
 
 # DuckDB enables ASan/UBSan by default in Debug, but its static libraries do
