@@ -14,9 +14,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <nmmintrin.h>
+#define UT_HAVE_X86_CRC32C
 #endif
 
 /* ============================ Assertions ============================ */
@@ -197,6 +201,26 @@ struct crc32c_table_t {
 };
 #endif
 
+#ifdef UT_HAVE_X86_CRC32C
+/** Update an uncomplemented CRC with SSE4.2, allowing unaligned input. */
+__attribute__((target("sse4.2")))
+static uint32_t ut_crc32c_x86(const unsigned char *p, size_t len, uint32_t c) {
+  while (len >= sizeof(uint64_t)) {
+    uint64_t word;
+    std::memcpy(&word, p, sizeof(word));
+    c = static_cast<uint32_t>(_mm_crc32_u64(c, word));
+    p += sizeof(word);
+    len -= sizeof(word);
+  }
+
+  for (size_t i = 0; i < len; ++i) {
+    c = _mm_crc32_u8(c, p[i]);
+  }
+
+  return (c);
+}
+#endif
+
 /** Compute CRC-32C. */
 uint32_t ut_crc32c(const void *buf, size_t len, uint32_t crc) {
   const unsigned char *p = static_cast<const unsigned char *>(buf);
@@ -213,6 +237,12 @@ uint32_t ut_crc32c(const void *buf, size_t len, uint32_t crc) {
     c = __crc32cb(c, p[i]);
   }
 #else
+#ifdef UT_HAVE_X86_CRC32C
+  if (__builtin_cpu_supports("sse4.2")) {
+    return (~ut_crc32c_x86(p, len, c));
+  }
+#endif
+
   /* Safe even when a different translation unit calls us before main().
   The local static is initialized once, including concurrent first use. */
   static const crc32c_table_t crc32c_table;
