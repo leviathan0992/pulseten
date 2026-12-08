@@ -843,6 +843,7 @@ static bool pt_duckdb_register_extensions() {
 static const char *pt_duckdb_settings[][2] = {
     {"autoinstall_known_extensions", "false"},
     {"autoload_known_extensions", "false"},
+    {"checkpoint_threshold", "128 MiB"},
 };
 
 /** Open the database and its storage connection. The caller releases config
