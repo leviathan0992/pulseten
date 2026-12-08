@@ -19,7 +19,6 @@
 
 #include "os_file.h"
 #include "ut.h"
-#include "ut_debug.h"
 
 /** Marker file that names a PulseTen database directory. Open creates it;
 Drop removes it after every other entry. */

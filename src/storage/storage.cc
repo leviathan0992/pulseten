@@ -41,6 +41,7 @@
 #include "pt_duckdb.h"
 #include "query.h"
 #include "ut.h"
+#include "ut_debug.h"
 #include "wal.h"
 
 /* ================= File format and partition naming ================= */
@@ -397,7 +398,6 @@ struct storage_physical_column_t {
 
   /** Partition appends supply a value for each column c0, c1, ... in order. */
   bool matches_partition_slot(size_t index) const {
-    /* Not "c" + to_string(): GCC 12 warns about it, wrongly. */
     std::string name = "c";
     name += std::to_string(index);
 
@@ -410,6 +410,7 @@ struct storage_physical_column_t {
 static db_status_t storage_read_physical_columns(
     duckdb_connection conn, storage_physical_columns_t &phys_cols) {
   ut_a(phys_cols.empty());
+
   pt_duckdb_rows_t rows;
 
   if (const db_status_t err =

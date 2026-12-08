@@ -101,7 +101,6 @@
 #include "memtable.h"
 #include "pt_duckdb.h"
 #include "ut.h"
-#include "ut_debug.h"
 #include "wal.h"
 
 struct ingest_point_t;
@@ -594,9 +593,9 @@ class storage final : private ut_noncopyable {
   };
 
   /** Add newly published counts, or restore counts and deadline after OOM. */
-  void update_flush_triggers(
-      write_counts_t added, std::chrono::steady_clock::time_point deadline =
-                                std::chrono::steady_clock::time_point::max());
+  void update_flush_triggers(write_counts_t added,
+                             std::chrono::steady_clock::time_point deadline =
+                                 std::chrono::steady_clock::time_point::max());
 
   /** Replay one recovered WAL payload into the memtable. */
   static db_status_t replay(void *context, batch_seq_t seq,

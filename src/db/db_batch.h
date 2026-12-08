@@ -22,7 +22,10 @@
 
 #include "db_schema.h"
 
-/** Column values and NULL flags for one batch. */
+/** Values and NULL flags of one column of a batch.
+Fixed-width columns have one value slot per row in the array selected by
+m_data_type. VARCHAR columns use packed bytes and row offsets. Every column
+has one NULL flag per row. */
 struct batch_column_t {
   /** Reset this column to n_rows NULL values of the given type. */
   void reset(data_type_t type, uint32_t n_rows);
@@ -33,23 +36,24 @@ struct batch_column_t {
   /** Value type; selects fixed-width values or packed string storage. */
   data_type_t m_data_type{data_type_t::VARCHAR};
 
-  /** One byte per row: 1 if the value is NULL. */
+  /** One flag per row: 1 if the value is NULL, 0 otherwise. */
   std::vector<uint8_t> m_nulls;
 
   /** data_type_t::BOOLEAN: 0 or 1 per row. */
   std::vector<uint8_t> m_booleans;
 
-  /** BIGINT or TIMESTAMP value per row, including NULL rows. */
+  /** data_type_t::BIGINT and data_type_t::TIMESTAMP values. */
   std::vector<int64_t> m_integers;
 
-  /** DOUBLE value per row, including NULL rows. */
+  /** data_type_t::DOUBLE values. */
   std::vector<double> m_doubles;
 
-  /** Packed VARCHAR bytes; row r spans
+  /** data_type_t::VARCHAR bytes; row r spans
   [m_string_offsets[r], m_string_offsets[r + 1]). */
   std::string m_string_data;
 
-  /** data_type_t::VARCHAR: n_rows + 1 entries, starting with 0. */
+  /** For VARCHAR, n_rows + 1 nondecreasing offsets from 0 to
+  m_string_data.size(). NULL and empty strings both span zero bytes. */
   std::vector<uint32_t> m_string_offsets;
 };
 

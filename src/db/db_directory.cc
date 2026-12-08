@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "storage.h"
+#include "ut_debug.h"
 #include "wal.h"
 
 /** Preserve errno before formatting diagnostics. */

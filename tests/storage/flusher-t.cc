@@ -138,8 +138,8 @@ static void test_memtable_row_trigger() {
   db::flush_info_t info;
   /* Publish the last row after flush takes the counts. On rollback, the
   restored prefix and this new row must jointly trigger the retry. */
-  ut_debug_global().set("storage.appender.before_flush", [&] { write("a", 1); },
-                        1);
+  ut_debug_global().set(
+      "storage.appender.before_flush", [&] { write("a", 1); }, 1);
   ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
   REQUIRE(database->flush(info).code() == DB_OUT_OF_MEMORY);
   ut_debug_global().clear("storage.appender.before_flush");
