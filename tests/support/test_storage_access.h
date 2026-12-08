@@ -25,10 +25,10 @@ class storage_test_access final {
   storage_test_access() = delete;
 
   /** Inspect visible rows and bytes awaiting the next flush. */
-  static auto pending_flush(storage &st) {
-    ut_lock_guard_t lock(st.m_write_mutex);
-
-    return (st.m_pending_flush);
+  static storage::write_counts_t pending_flush(const storage &st) {
+    return (storage::write_counts_t{
+        st.m_pending_flush.m_rows.load(std::memory_order_relaxed),
+        st.m_pending_flush.m_bytes.load(std::memory_order_relaxed)});
   }
 
   /** Run one wait on a due storage instance before its worker starts. */
@@ -38,10 +38,8 @@ class storage_test_access final {
   }
 
   /** Observe the row/byte trigger independently of elapsed time. */
-  static bool size_flush_due(storage &st) {
-    ut_lock_guard_t lock(st.m_write_mutex);
-
-    return (st.m_flush_deadline ==
+  static bool size_flush_due(const storage &st) {
+    return (st.m_pending_flush.m_deadline.load(std::memory_order_relaxed) ==
             std::chrono::steady_clock::time_point::min());
   }
 
@@ -128,7 +126,7 @@ class storage_test_access final {
       storage &st, int64_t now_us, uint32_t default_retention_hours,
       std::vector<storage_partition_key_t> &expired_partitions);
 
-  /** Expire selected partitions under the flush and snapshot locks. */
+  /** Expire selected partitions while the test holds the flush lock. */
   static db_status_t expire_partitions(
       storage &st,
       const std::vector<storage_partition_key_t> &expired_partitions);

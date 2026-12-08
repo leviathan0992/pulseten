@@ -24,6 +24,7 @@
 #define memtable_h
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -105,12 +106,10 @@ class memtable final : private ut_noncopyable {
   The caller has already counted the writes in this prefix. */
   void publish(batch_seq_t seq);
 
-  /** List unflushed entries up to through, in sequence order. The caller
-  serializes retirement; returned pointers stay valid until those entries are
-  retired.
+  /** List all currently visible unflushed entries in sequence order.
+  The caller serializes retirement. Pointers stay valid until retirement.
   @return the flushed sequence immediately before the collected range */
-  batch_seq_t collect_unflushed(std::vector<const batch_t *> &entries,
-                                batch_seq_t through = UINT64_MAX);
+  batch_seq_t collect_unflushed(std::vector<const batch_t *> &entries);
 
   /** Advance the stored boundary and free writes outside query intervals.
   REQUIRES: flushed_seq <= visible_seq. */
@@ -140,7 +139,7 @@ class memtable final : private ut_noncopyable {
 
   /** Check whether unretired column bytes are below the threshold, or the
   threshold is disabled. Does not reserve capacity or wait for space. */
-  bool has_space();
+  bool has_space() const;
 
   /** Read the counters. */
   void stats(stats_t &stats);
@@ -222,8 +221,9 @@ class memtable final : private ut_noncopyable {
   uint64_t m_live_rows{0};
 #endif
 
-  /** Unflushed column bytes, including reserved writes. */
-  uint64_t m_live_bytes{0};
+  /** Unflushed column bytes, including reserved writes. Writers hold m_mutex;
+  has_space() reads the count independently. */
+  std::atomic<uint64_t> m_live_bytes{0};
 
 #ifdef PT_TESTING
   /** Number of flushed entries still present, excluding empty slots. */

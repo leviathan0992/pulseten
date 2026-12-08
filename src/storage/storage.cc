@@ -1380,10 +1380,15 @@ void storage::collect_expired_partitions(
 db_status_t storage::expire_partitions(
     const std::vector<storage_partition_key_t> &expired_partitions) {
   ut_ad(m_flush_mutex.is_owned());
-  ut_ad(m_snapshot_mutex.is_owned());
 
   if (expired_partitions.empty()) {
     return (DB_SUCCESS);
+  }
+
+  ut_write_lock<> snapshot(m_snapshot_mutex);
+  /* A WAL failure can fence the database while we scan or wait for the lock. */
+  if (const db_status_t err = status(); !err.ok()) {
+    return (err);
   }
 
   std::map<uint64_t, storage_table_t *> tables;
@@ -1396,32 +1401,37 @@ db_status_t storage::expire_partitions(
     return (err);
   }
 
+  db_status_t err;
   for (const auto &[id, start_hour] : expired_partitions) {
     const storage_partition_t &p = tables.at(id)->m_partitions.at(start_hour);
-
-    if (const db_status_t err = pt_duckdb_exec(m_session.connection(),
-                                               "DROP TABLE " + p.m_table_name);
-        !err.ok()) {
-      return (m_session.rollback(err));
+    err =
+        pt_duckdb_exec(m_session.connection(), "DROP TABLE " + p.m_table_name);
+    if (!err.ok()) {
+      break;
     }
 
-    if (const db_status_t err = pt_duckdb_exec(
-            m_session.connection(),
-            "DELETE FROM _pt_partitions WHERE table_id = " +
-                std::to_string(id) +
-                " AND start_hour = " + std::to_string(start_hour));
-        !err.ok()) {
-      return (m_session.rollback(err));
+    err = pt_duckdb_exec(
+        m_session.connection(),
+        "DELETE FROM _pt_partitions WHERE table_id = " + std::to_string(id) +
+            " AND start_hour = " + std::to_string(start_hour));
+    if (!err.ok()) {
+      break;
     }
   }
 
-  if (const db_status_t err = m_session.commit(); !err.ok()) {
+  err = err.ok() ? m_session.commit() : m_session.rollback(err);
+  if (!err.ok()) {
+    if (err.code() == DB_OUTCOME_UNKNOWN) {
+      set_status(err);
+    }
     return (err);
   }
 
   for (const auto &[id, start_hour] : expired_partitions) {
     tables.at(id)->m_partitions.erase(start_hour);
   }
+  advance_snapshot_version();
+  m_stats.m_expired_partitions += expired_partitions.size();
 
   return (DB_SUCCESS);
 }
@@ -2345,26 +2355,37 @@ db_status_t storage::recover(const char *dir,
 static constexpr uint64_t STORAGE_FLUSH_ROWS = 204800;
 
 /** Add newly visible or retried writes to the next flush. */
-void storage::update_flush_triggers(write_counts_t added) {
+void storage::update_flush_triggers(
+    write_counts_t added, std::chrono::steady_clock::time_point deadline) {
   using clock = std::chrono::steady_clock;
+  using std::memory_order_relaxed;
 
-  m_pending_flush.m_rows += added.m_rows;
-  m_pending_flush.m_bytes += added.m_bytes;
-
-  if (m_flush_deadline == clock::time_point::min()) {
-    return;
-  }
-
-  if (m_flush_deadline == clock::time_point::max()) {
-    m_flush_deadline =
+  const auto rows =
+      m_pending_flush.m_rows.fetch_add(added.m_rows, memory_order_relaxed);
+  const auto bytes =
+      m_pending_flush.m_bytes.fetch_add(added.m_bytes, memory_order_relaxed);
+  auto current = m_pending_flush.m_deadline.load(memory_order_relaxed);
+  const uint64_t threshold = m_options.m_flush_threshold_bytes;
+  if (rows + added.m_rows >= STORAGE_FLUSH_ROWS ||
+      (threshold != 0 && bytes + added.m_bytes >= threshold)) {
+    deadline = clock::time_point::min();
+  } else if (deadline == clock::time_point::max()) {
+    if (current != clock::time_point::max()) {
+      return;
+    }
+    deadline =
         clock::now() + std::chrono::milliseconds(m_options.m_flush_interval_ms);
   }
 
-  const uint64_t threshold = m_options.m_flush_threshold_bytes;
-  if (m_pending_flush.m_rows >= STORAGE_FLUSH_ROWS ||
-      (threshold != 0 && m_pending_flush.m_bytes >= threshold)) {
-    m_flush_deadline = clock::time_point::min();
-    m_flusher_event.set();
+  /* A concurrent publication or retry may already have set an earlier time. */
+  while (deadline < current) {
+    if (m_pending_flush.m_deadline.compare_exchange_weak(
+            current, deadline, memory_order_relaxed)) {
+      if (deadline == clock::time_point::min()) {
+        m_flusher_event.set();
+      }
+      break;
+    }
   }
 
   return;
@@ -2733,10 +2754,11 @@ db_status_t storage::lock_existing_table(const std::string &name,
 
 /** Return DB_FENCED carrying the first fatal failure, or success.
 @return DB_SUCCESS or DB_FENCED with the first recorded cause */
-db_status_t storage::status_low() const {
-  ut_ad(m_write_mutex.is_owned());
-
-  return (m_status.ok() ? m_status : m_status.with_code(DB_FENCED));
+db_status_t storage::status() const {
+  if (m_fenced.load(std::memory_order_acquire)) {
+    return (m_status.with_code(DB_FENCED));
+  }
+  return (DB_SUCCESS);
 }
 
 /** Preserve the first fatal cause and wake background and capacity waiters.
@@ -2748,6 +2770,7 @@ void storage::set_status_low(const db_status_t &status) {
   /* Preserve the first cause; later failures can be its consequences. */
   if (m_status.ok()) {
     m_status = status;
+    m_fenced.store(true, std::memory_order_release);
 
     m_memtable_space_event.set();
     m_flusher_event.set();
@@ -2764,14 +2787,6 @@ void storage::set_status(const db_status_t &status) {
   set_status_low(status);
 
   return;
-}
-
-/** Read failure state and its diagnostic under the write queue mutex.
-@return DB_SUCCESS or DB_FENCED with the first recorded cause */
-db_status_t storage::status() {
-  ut_lock_guard_t lock(m_write_mutex);
-
-  return (status_low());
 }
 
 /* ================== Write planning and publication ================== */
@@ -2934,8 +2949,7 @@ db_status_t storage::wait_for_memtable_space() {
     m_flusher_event.set();
 
     if (!waited) {
-      ut_write_lock<> lock(m_snapshot_mutex);
-      m_stats.m_throttled_writes++;
+      m_throttled_writes.fetch_add(1, std::memory_order_relaxed);
       waited = true;
     }
 
@@ -2994,7 +3008,7 @@ db_status_t storage::reserve_write(write_context &w) {
 
   ut_ad(w.m_table_lock.table() != nullptr);
 
-  if (const db_status_t err = status_low(); !err.ok()) {
+  if (const db_status_t err = status(); !err.ok()) {
     return (err);
   }
 
@@ -3149,7 +3163,7 @@ db_status_t storage::commit_write(write_context &w) {
   }
 
   if (!w.m_done) {
-    if (const db_status_t err = status_low(); !err.ok()) {
+    if (const db_status_t err = status(); !err.ok()) {
       /* Fail this queued write without submitting it to the WAL. */
       complete_writes(1, err);
     } else {
@@ -3283,11 +3297,8 @@ void storage::stop_flusher() {
     return;
   }
 
-  {
-    ut_write_lock<> lock(m_snapshot_mutex);
-    m_flusher_stop_requested = true;
-    m_flusher_event.set();
-  }
+  m_flusher_stop_requested.store(true, std::memory_order_relaxed);
+  m_flusher_event.set();
 
   pthread_join(m_flusher_thread, nullptr);
   m_flusher_started = false;
@@ -3305,7 +3316,7 @@ db_status_t storage::purge_wal() {
 }
 
 /** Store visible writes and retire their memtable entries. */
-db_status_t storage::flush_low(flush_info_t &info, batch_seq_t through) {
+db_status_t storage::flush_low(flush_info_t &info) {
   ut_ad(m_flush_mutex.is_owned());
 
   if (const db_status_t err = status(); !err.ok()) {
@@ -3315,101 +3326,102 @@ db_status_t storage::flush_low(flush_info_t &info, batch_seq_t through) {
   /* Later publications belong to the next flush. The flush mutex keeps this
   prefix alive until it is committed and retired. */
   std::vector<const batch_t *> entries;
-  const batch_seq_t base_seq = m_memtable->collect_unflushed(entries, through);
+  const batch_seq_t base_seq = m_memtable->collect_unflushed(entries);
 
   /* The memtable and the storage must agree on F. */
   ut_a(base_seq == m_catalog.m_flushed_seq);
 
-  if (entries.empty()) {
-    return (DB_SUCCESS);
-  }
+  if (!entries.empty()) {
+    /* Make the WAL prefix durable before DuckDB can durably advance F. With WAL
+    sync on this is still needed: writes recovered from the WAL may never have
+    been synced. */
+    if (const db_status_t err = m_wal->sync(); !err.ok()) {
+      /* Uncertain WAL durability requires stopping writes and publication. */
+      const db_status_t status =
+          err.with_context("cannot sync WAL before flush");
 
-  /* Make the WAL prefix durable before DuckDB can durably advance F. With WAL
-  sync on this is still needed: writes recovered from the WAL may never have
-  been synced. */
-  if (const db_status_t err = m_wal->sync(); !err.ok()) {
-    /* Uncertain WAL durability requires stopping writes and publication. */
-    const db_status_t status = err.with_context("cannot sync WAL before flush");
+      set_status(status);
 
-    set_status(status);
-
-    return (status);
-  }
-
-  std::vector<storage_write_t> writes;
-  writes.resize(entries.size());
-
-  uint64_t rows = 0;
-  const batch_t *previous = nullptr;
-  const schema_t *schema = nullptr;
-
-  for (size_t i = 0; i < entries.size(); ++i) {
-    const batch_t *batch = entries[i];
-
-    if (previous == nullptr ||
-        batch->m_schema_version != previous->m_schema_version ||
-        batch->m_table_name != previous->m_table_name) {
-      const db_table *table = find_table(batch->m_table_name);
-      ut_a(table != nullptr);
-
-      const schema_ref_t version = table->schema(batch->m_schema_version);
-      ut_a(version != nullptr);
-      /* DROP waits for m_flush_mutex before clearing schema versions. */
-      schema = version.get();
+      return (status);
     }
 
-    writes[i] = {batch, schema};
+    std::vector<storage_write_t> writes;
+    writes.resize(entries.size());
 
-    previous = batch;
-    rows += batch->m_row_count;
-  }
+    uint64_t rows = 0;
+    const batch_t *previous = nullptr;
+    const schema_t *schema = nullptr;
 
-  storage_catalog_t next;
-  if (const db_status_t err =
-          prepare_append(base_seq, writes.data(), writes.size(), next);
-      !err.ok()) {
-    if (err.code() != DB_OUT_OF_MEMORY) {
-      set_status(err);
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const batch_t *batch = entries[i];
+
+      if (previous == nullptr ||
+          batch->m_schema_version != previous->m_schema_version ||
+          batch->m_table_name != previous->m_table_name) {
+        const db_table *table = find_table(batch->m_table_name);
+        ut_a(table != nullptr);
+
+        const schema_ref_t version = table->schema(batch->m_schema_version);
+        ut_a(version != nullptr);
+        /* DROP waits for m_flush_mutex before clearing schema versions. */
+        schema = version.get();
+      }
+
+      writes[i] = {batch, schema};
+
+      previous = batch;
+      rows += batch->m_row_count;
     }
 
-    return (err);
+    storage_catalog_t next;
+    if (const db_status_t err =
+            prepare_append(base_seq, writes.data(), writes.size(), next);
+        !err.ok()) {
+      if (err.code() != DB_OUT_OF_MEMORY) {
+        set_status(err);
+      }
+
+      return (err);
+    }
+
+    ut_write_lock<> snapshot(m_snapshot_mutex);
+
+    /* Invalidate optimistic readers before DuckDB can expose the new prefix.
+    Later writes may publish while the flush mutex keeps this prefix fixed. */
+    m_flush_committing = true;
+    advance_snapshot_version();
+    snapshot.unlock();
+
+    UT_DEBUG_SYNC("storage.append.committing");
+
+    const db_status_t committed = m_session.commit();
+    if (!committed.ok()) {
+      set_status(committed);
+    }
+
+    UT_DEBUG_SYNC("storage.append.before_publish");
+
+    snapshot.lock();
+
+    m_flush_committing = false;
+    if (!committed.ok()) {
+      return (committed);
+    }
+
+    publish_append(next);
+
+    const batch_seq_t flushed_seq = base_seq + entries.size();
+    ut_a(m_catalog.m_flushed_seq == flushed_seq);
+
+    /* Save the flush result before retire() can free the entries. */
+    info.m_rows = rows;
+    info.m_writes = entries.size();
+
+    /* Mark these writes as stored; reclaim batches not needed by snapshots. */
+    m_memtable->retire(flushed_seq);
+
+    advance_snapshot_version();
   }
-
-  ut_write_lock<> snapshot(m_snapshot_mutex);
-  if (const db_status_t err = status(); !err.ok()) {
-    return (m_session.rollback(err));
-  }
-
-  /* Invalidate optimistic readers before DuckDB can expose the new prefix.
-  Later writes may publish while the flush mutex keeps this prefix fixed. */
-  m_flush_committing = true;
-  advance_snapshot_version();
-  snapshot.unlock();
-
-  UT_DEBUG_SYNC("storage.append.committing");
-  const db_status_t committed = m_session.commit();
-  if (!committed.ok()) {
-    set_status(committed);
-  }
-
-  UT_DEBUG_SYNC("storage.append.before_publish");
-  snapshot.lock();
-  m_flush_committing = false;
-  if (!committed.ok()) {
-    return (committed);
-  }
-  publish_append(next);
-
-  const batch_seq_t flushed_seq = base_seq + entries.size();
-  ut_a(m_catalog.m_flushed_seq == flushed_seq);
-
-  /* Save the flush result before retire() can free the entries. */
-  info.m_rows = rows;
-  info.m_writes = entries.size();
-
-  /* Mark these writes as stored; reclaim batches not needed by snapshots. */
-  m_memtable->retire(flushed_seq);
-  advance_snapshot_version();
 
   return (DB_SUCCESS);
 }
@@ -3420,29 +3432,24 @@ db_status_t storage::flush(flush_info_t &info) {
 
   ut_lock_guard_t flush(m_flush_mutex);
 
-  write_counts_t collected;
-  std::chrono::steady_clock::time_point deadline;
-  batch_seq_t through;
-  {
-    ut_lock_guard_t lock(m_write_mutex);
-    if (!m_status.ok()) {
-      return (status_low());
-    }
-    memtable::stats_t mt;
-    m_memtable->stats(mt);
-    through = mt.m_visible_seq;
-    collected = std::exchange(m_pending_flush, {});
-    deadline = std::exchange(m_flush_deadline,
-                             std::chrono::steady_clock::time_point::max());
+  if (const db_status_t err = status(); !err.ok()) {
+    return (err);
   }
 
-  const db_status_t err = flush_low(info, through);
+  /* Drain the scheduling hints before collecting visible writes. A racing write
+  can leave a hint for the next flush even if this flush includes its batch. */
+  const auto deadline = m_pending_flush.m_deadline.exchange(
+      std::chrono::steady_clock::time_point::max(), std::memory_order_relaxed);
+
+  const write_counts_t collected{
+      m_pending_flush.m_rows.exchange(0, std::memory_order_relaxed),
+      m_pending_flush.m_bytes.exchange(0, std::memory_order_relaxed)};
+
+  const db_status_t err = flush_low(info);
   if (err.code() == DB_OUT_OF_MEMORY) {
     /* The transaction rolled back. Preserve the original age and counts
     together with any writes published while this flush was in flight. */
-    ut_lock_guard_t lock(m_write_mutex);
-    update_flush_triggers(collected);
-    m_flush_deadline = std::min(m_flush_deadline, deadline);
+    update_flush_triggers(collected, deadline);
   } else if (info.m_writes > 0) {
     /* An empty flush freed no capacity for waiting writers. */
     m_memtable_space_event.set();
@@ -3455,7 +3462,6 @@ db_status_t storage::flush(flush_info_t &info) {
 measured back from a given time. */
 db_status_t storage::expire(int64_t now_us) {
   ut_lock_guard_t flush(m_flush_mutex);
-  ut_write_lock<> snapshot(m_snapshot_mutex);
 
   if (const db_status_t err = status(); !err.ok()) {
     return (err);
@@ -3465,66 +3471,42 @@ db_status_t storage::expire(int64_t now_us) {
   std::vector<storage_partition_key_t> expired_partitions;
   collect_expired_partitions(now_us, m_options.m_retention_hours,
                              expired_partitions);
-  if (expired_partitions.empty()) {
-    return (DB_SUCCESS);
-  }
 
-  /* A WAL failure can fence the database while collecting candidates. */
-  if (const db_status_t err = status(); !err.ok()) {
-    return (err);
-  }
-
-  const db_status_t err = expire_partitions(expired_partitions);
-
-  /* A rolled-back expiry can run again; an uncertain commit cannot. */
-  if (err.code() == DB_OUTCOME_UNKNOWN) {
-    set_status(err);
-  }
-
-  if (err.ok()) {
-    advance_snapshot_version();
-    m_stats.m_expired_partitions += expired_partitions.size();
-  }
-
-  return (err);
+  return (expire_partitions(expired_partitions));
 }
 
 /** Wait for a wakeup; during OOM backoff, only close may end the wait early. */
 bool storage::flusher_wait(bool backoff) {
-  const std::chrono::steady_clock::time_point deadline =
-      std::chrono::steady_clock::now() +
-      std::chrono::milliseconds(m_options.m_flush_interval_ms);
+  using clock = std::chrono::steady_clock;
+
+  const auto deadline =
+      clock::now() + std::chrono::milliseconds(m_options.m_flush_interval_ms);
+
+  const auto next_wake = [&] {
+    if (backoff) {
+      return (deadline);
+    }
+    /* The oldest pending write can fall due before the next tick. */
+    const auto due = m_pending_flush.m_deadline.load(std::memory_order_relaxed);
+    return (std::min(deadline, due));
+  };
 
   for (;;) {
-    auto wake = deadline;
-    if (!backoff) {
-      ut_lock_guard_t lock(m_write_mutex);
-      /* The oldest pending write can fall due before the next tick. */
-      wake = std::min(wake, m_flush_deadline);
-    }
     /* Consume a retained notification even when the deadline is already due. */
-    const auto now = std::chrono::steady_clock::now();
-    const auto now_to_wake =
-        wake > now ? wake - now : std::chrono::steady_clock::duration::zero();
+    const auto wake = next_wake();
+    const auto now = clock::now();
+    const auto now_to_wake = wake > now ? wake - now : clock::duration::zero();
     const bool signaled = m_flusher_event.wait_for(now_to_wake);
     if (signaled) {
       m_flusher_event.reset();
     }
 
-    ut_read_lock<> lock(m_snapshot_mutex);
-    if (m_flusher_stop_requested) {
+    if (m_flusher_stop_requested.load(std::memory_order_relaxed)) {
       return (false);
     }
 
-    const auto after_wait = std::chrono::steady_clock::now();
-    if (after_wait >= deadline) {
+    if ((!backoff && signaled) || clock::now() >= next_wake()) {
       return (true);
-    }
-    if (!backoff) {
-      ut_lock_guard_t writes(m_write_mutex);
-      if (signaled || after_wait >= m_flush_deadline) {
-        return (true);
-      }
     }
   }
 }
@@ -3559,6 +3541,7 @@ db_status_t storage::flusher_run() {
 
   flush_info_t flush_info;
   const db_status_t flush_status = flush(flush_info);
+
   storage_append_background_error(background_error, "flush", flush_status);
 
   if (flush_status.ok()) {
@@ -3575,6 +3558,10 @@ db_status_t storage::flusher_run() {
   }
 
   /* I/O is finished; lock only to update shared counters and the last error. */
+  if (flush_info.m_writes == 0 && background_error.ok()) {
+    return (flush_status);
+  }
+
   ut_write_lock<> lock(m_snapshot_mutex);
 
   /* An expiry failure does not undo the completed flush. */
@@ -3622,6 +3609,7 @@ void storage::stats(stats_t &stats) {
     stats = m_stats;
   }
 
+  stats.m_throttled_writes = m_throttled_writes.load(std::memory_order_relaxed);
   stats.m_duckdb_memory_limit_bytes = memory_limit_bytes();
   stats.m_duckdb_threads = threads();
 

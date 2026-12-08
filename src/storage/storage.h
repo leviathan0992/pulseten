@@ -78,6 +78,7 @@
 
 #include <pthread.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -362,7 +363,7 @@ class storage final : private ut_noncopyable {
   db_status_t start_flusher();
 
   /** Reject new operations after the first fatal failure. */
-  db_status_t status();
+  db_status_t status() const;
 
   /** The partition duration stored at creation is fixed for this open. */
   uint32_t partition_duration_hours() const {
@@ -567,9 +568,10 @@ class storage final : private ut_noncopyable {
       std::vector<storage_partition_key_t> &expired_partitions) const;
 
   /** Drop the collected partitions in one transaction.
-  The caller holds m_flush_mutex and m_snapshot_mutex exclusively.
+  The caller holds m_flush_mutex. Nonempty expiry takes m_snapshot_mutex
+  exclusively through commit and publication of the catalog changes.
   Earlier query transactions retain their MVCC view.
-  @return DB_SUCCESS, a rolled-back error, or DB_OUTCOME_UNKNOWN */
+  @return DB_SUCCESS, DB_FENCED, a transaction error, or DB_OUTCOME_UNKNOWN */
   db_status_t expire_partitions(
       const std::vector<storage_partition_key_t> &expired_partitions);
 
@@ -582,8 +584,19 @@ class storage final : private ut_noncopyable {
     uint64_t m_bytes{0};
   };
 
-  /** Add pending rows and bytes and wake the flusher when it is due. */
-  void update_flush_triggers(write_counts_t added);
+  /** Scheduling estimates. Each field is independent of the flush sequence. */
+  struct pending_flush_t {
+    std::atomic<uint64_t> m_rows{0};
+    std::atomic<uint64_t> m_bytes{0};
+    /** min means due now, max means no deadline. */
+    std::atomic<std::chrono::steady_clock::time_point> m_deadline{
+        std::chrono::steady_clock::time_point::max()};
+  };
+
+  /** Add newly published counts, or restore counts and deadline after OOM. */
+  void update_flush_triggers(
+      write_counts_t added, std::chrono::steady_clock::time_point deadline =
+                                std::chrono::steady_clock::time_point::max());
 
   /** Replay one recovered WAL payload into the memtable. */
   static db_status_t replay(void *context, batch_seq_t seq,
@@ -601,10 +614,6 @@ class storage final : private ut_noncopyable {
   /** Open or create the WAL, replay writes after F and verify its boundaries.
   The table directory must already contain the stored schemas. */
   db_status_t open_wal(const char *dir);
-
-  /** Reject new work after a database failure, retaining its diagnostic.
-  @return DB_SUCCESS or DB_FENCED with the first recorded cause */
-  db_status_t status_low() const;
 
   /** Record the first fatal failure and stop new writes and publication.
   REQUIRES: m_write_mutex.
@@ -665,7 +674,7 @@ class storage final : private ut_noncopyable {
   /** Store the visible, unflushed prefix. The caller holds m_flush_mutex.
   @return DB_SUCCESS, a rolled-back preparation error, DB_CORRUPTION, DB_FENCED,
     or DB_OUTCOME_UNKNOWN after commit or rollback cannot be confirmed */
-  db_status_t flush_low(flush_info_t &info, batch_seq_t through);
+  db_status_t flush_low(flush_info_t &info);
 
   /** Wait for a wakeup or the interval; backoff ignores early writer wakeups.
   @return false if the flusher must stop */
@@ -811,24 +820,18 @@ class storage final : private ut_noncopyable {
   /** The thread was started and still needs joining, even if it has exited. */
   bool m_flusher_started{false};
 
+  pending_flush_t m_pending_flush;
+
   /* ================ Write queue and database status ================= */
 
-  /** Protects this group and orders reservation and group publication.
+  /** Serializes write reservations, group publication and the first failure.
   Taken after table S/X and the snapshot lock when both are needed. Released
   during WAL I/O. */
   ut_mutex_t m_write_mutex;
 
-  /** Published writes since the last prefix collected by flush_low(). */
-  write_counts_t m_pending_flush;
-
-  /** Deadline for pending writes; min means due now, max means none pending. */
-  std::chrono::steady_clock::time_point m_flush_deadline{
-      std::chrono::steady_clock::time_point::max()};
-
-  /** Database status; initially successful, then retains the first fatal error.
-  A failure rejects new writes, queries and maintenance until reopen;
-  existing cursor snapshots remain readable. */
+  /** The first fatal error is immutable after m_fenced publishes it. */
   db_status_t m_status;
+  std::atomic<bool> m_fenced{false};
 
   /** Next database-assigned write sequence, restored from recovery. */
   batch_seq_t m_next_seq{1};
@@ -851,10 +854,13 @@ class storage final : private ut_noncopyable {
 
   /* ======================== Background state ======================== */
 
-  /* Protected by m_snapshot_mutex. */
-
   /** close() asks the flusher to exit. */
-  bool m_flusher_stop_requested{false};
+  std::atomic<bool> m_flusher_stop_requested{false};
+
+  /** Writes that encountered memtable backpressure, counted once per write. */
+  std::atomic<uint64_t> m_throttled_writes{0};
+
+  /* Protected by m_snapshot_mutex. */
 
   /** Historical diagnostic only; success does not erase the last failure. */
   db_status_t m_last_background_error;

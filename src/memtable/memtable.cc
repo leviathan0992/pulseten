@@ -127,7 +127,8 @@ db_status_t memtable::reserve(batch_seq_t seq, batch_t &batch,
   entry->m_data_bytes = entry->calculate_data_bytes();
 
   data_bytes = entry->m_data_bytes;
-  m_live_bytes += data_bytes;
+  const auto live_bytes = m_live_bytes.load(std::memory_order_relaxed);
+  m_live_bytes.store(live_bytes + data_bytes, std::memory_order_relaxed);
 
   m_seq.m_reserved_seq = seq;
 
@@ -162,14 +163,12 @@ void memtable::publish(batch_seq_t seq) {
 }
 
 /** List the visible writes that are not flushed yet, in sequence order. */
-batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries,
-                                        batch_seq_t through) {
+batch_seq_t memtable::collect_unflushed(std::vector<const batch_t *> &entries) {
   entries.clear();
 
   ut_read_lock<> lock(m_mutex);
 
-  const batch_seq_t last = std::min(m_seq.m_visible_seq, through);
-  for (batch_seq_t seq = m_seq.m_flushed_seq; seq < last;) {
+  for (batch_seq_t seq = m_seq.m_flushed_seq; seq < m_seq.m_visible_seq;) {
     entries.push_back(&entry(++seq));
   }
 
@@ -314,6 +313,7 @@ void memtable::retire(batch_seq_t flushed_seq) {
 #endif
   }
 
+  auto live_bytes = m_live_bytes.load(std::memory_order_relaxed);
   while (m_seq.m_flushed_seq < flushed_seq) {
     /* Reclassify each flushed batch as retired; reclaim() frees it later. */
     const batch_t &batch = entry(++m_seq.m_flushed_seq);
@@ -323,9 +323,8 @@ void memtable::retire(batch_seq_t flushed_seq) {
     ut_ad(m_live_rows >= batch.m_row_count);
     m_live_rows -= batch.m_row_count;
 #endif
-    ut_ad(m_live_bytes >= bytes);
-
-    m_live_bytes -= bytes;
+    ut_ad(live_bytes >= bytes);
+    live_bytes -= bytes;
 #ifdef PT_TESTING
     m_retired_bytes += bytes;
 #endif
@@ -333,6 +332,7 @@ void memtable::retire(batch_seq_t flushed_seq) {
 
   /* Detach unpinned batches; removed frees them after unlocking. */
   reclaim(removed);
+  m_live_bytes.store(live_bytes, std::memory_order_relaxed);
 
   return;
 }
@@ -487,14 +487,9 @@ size_t memtable::scan_batches(const memtable::snapshot_t *snapshot,
 }
 
 /** Check the capacity threshold without reserving space. */
-bool memtable::has_space() {
-  if (m_limit_bytes == 0) {
-    return (true);
-  }
-
-  ut_read_lock<> lock(m_mutex);
-
-  return (m_live_bytes < m_limit_bytes);
+bool memtable::has_space() const {
+  return (m_limit_bytes == 0 ||
+          m_live_bytes.load(std::memory_order_relaxed) < m_limit_bytes);
 }
 
 /** Copy sequence boundaries and memory counters under the mutex. */
@@ -503,7 +498,8 @@ void memtable::stats(memtable::stats_t &stats) {
 
   stats.m_flushed_seq = m_seq.m_flushed_seq;
   stats.m_visible_seq = m_seq.m_visible_seq;
-  stats.m_live_bytes = m_live_bytes;
+  stats.m_live_bytes = m_live_bytes.load(std::memory_order_relaxed);
+
 #ifdef PT_TESTING
   stats.m_live_writes = m_seq.m_reserved_seq - m_seq.m_flushed_seq;
   stats.m_live_rows = m_live_rows;

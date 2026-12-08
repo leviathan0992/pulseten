@@ -332,7 +332,7 @@ db_status_t db::drop_table(const std::string &input) {
 
   /* Store every row of this incarnation. Table X keeps new writes out until
   the drop commits, so WAL replay will skip the old incarnation. */
-  flush_info_t flushed;
+  flush_info_t flushed{};
   if (const db_status_t stored = flush(flushed); !stored.ok()) {
     return (stored);
   }

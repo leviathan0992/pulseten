@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -186,6 +187,37 @@ static void test_expire() {
   storage::destroy(st);
 
   return;
+}
+
+/** An empty expiry scan can finish while a query holds the snapshot lock. */
+static void test_empty_expiry_during_snapshot() {
+  test_dir_t dir;
+  db *database = nullptr;
+  const auto options = daily_partition_options(30);
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+  const auto now = ut_now_us();
+  REQUIRE(write_at(*database, now, 1).ok());
+  flush(*database);
+
+  ut_event_t pinned, expired;
+  ut_debug_scope debug_scope;
+  ut_debug_global().set(
+      "db.after_snapshot_pin",
+      [&] {
+        pinned.set();
+        CHECK(expired.wait_for(std::chrono::seconds(5)));
+      },
+      1);
+  std::thread worker([&] {
+    if (pinned.wait_for(std::chrono::seconds(5))) {
+      CHECK(db_test_access::expire(*database, now).ok());
+      expired.set();
+    }
+  });
+  CHECK(query_int(*database, "SELECT count(*) FROM m") == 1);
+  worker.join();
+  CHECK(expired.wait_for(std::chrono::seconds::zero()));
+  db_close(database);
 }
 
 /** A query started before an expiry reads every partition it started with. */
@@ -993,6 +1025,7 @@ int main(int argc, char **argv) {
       {"time_recheck_after_upgrade", test_time_recheck_after_upgrade},
       {"reject_old_writes", test_reject_old_writes},
       {"expire", test_expire},
+      {"empty_expiry_during_snapshot", test_empty_expiry_during_snapshot},
       {"snapshot_survives_expiry", test_snapshot_survives_expiry},
       {"no_retention", test_no_retention},
       {"background_expiry", test_background_expiry},

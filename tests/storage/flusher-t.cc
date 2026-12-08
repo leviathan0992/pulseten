@@ -136,9 +136,13 @@ static void test_memtable_row_trigger() {
   auto &st = db_test_access::storage_handle(*database);
   CHECK(!storage_test_access::size_flush_due(st));
   db::flush_info_t info;
+  /* Publish the last row after flush takes the counts. On rollback, the
+  restored prefix and this new row must jointly trigger the retry. */
+  ut_debug_global().set("storage.appender.before_flush", [&] { write("a", 1); },
+                        1);
   ut_debug_global().arm("storage.append", DB_OUT_OF_MEMORY);
   REQUIRE(database->flush(info).code() == DB_OUT_OF_MEMORY);
-  write("a", 1);
+  ut_debug_global().clear("storage.appender.before_flush");
   CHECK(storage_test_access::size_flush_due(st));
   REQUIRE(database->flush(info).ok());
   CHECK(info.m_rows == 204800);

@@ -18,12 +18,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "os_file.h"
@@ -455,6 +457,74 @@ static void test_failure(bool partial) {
   return;
 }
 
+/** Force a rotation at the selected stage of an explicit sync. */
+static void test_rotate_during_sync(const char *sync_point) {
+  test_dir_t dir;
+  wal *log = nullptr;
+  REQUIRE(wal::create(dir.m_path, &log, 0, false, 1).ok());
+  batch_seq_t seq = 0;
+  REQUIRE(append_record(*log, "one", 3, seq).ok());
+
+  ut_event_t start_append;
+  ut_event_t append_done;
+  ut_debug_global().set(
+      sync_point,
+      [&] {
+        start_append.set();
+        CHECK(append_done.wait_for(std::chrono::seconds(5)));
+      },
+      1);
+  db_status_t appended;
+  std::thread writer([&] {
+    if (start_append.wait_for(std::chrono::seconds(5))) {
+      appended = append_record(*log, "two", 3, seq);
+      append_done.set();
+    }
+  });
+  CHECK(log->sync().ok());
+  writer.join();
+  ut_debug_global().clear(sync_point);
+  CHECK(appended.ok());
+  CHECK_EQ(seq, batch_seq_t{2});
+  CHECK(file_exists(dir.file(wal_file_name(2).c_str())));
+  CHECK(wal::destroy(log).ok());
+
+  test_wal_records_t records;
+  wal_recovery_t recovery;
+  CHECK(test_wal_recover(dir.m_path, records, recovery).ok());
+  CHECK((records.m_payloads == std::vector<std::string>{"one", "two"}));
+}
+
+/** Rotation must sync the old WAL before starting the next file. */
+static void test_rotation_old_file_sync_failure() {
+  test_dir_t dir;
+  wal *log = nullptr;
+  REQUIRE(wal::create(dir.m_path, &log, 0, false, 1).ok());
+  batch_seq_t seq = 0;
+  REQUIRE(append_record(*log, "one", 3, seq).ok());
+  const batch_seq_t previous = seq;
+
+  /* Distinguish syncing the old data from syncing the new file's header. */
+  ut_debug_global().arm("os_file.sync", DB_IO_ERROR);
+  ut_debug_global().arm("wal.write_header", DB_ERROR);
+  CHECK_EQ(append_record(*log, "two", 3, seq).code(), DB_IO_ERROR);
+  CHECK_EQ(ut_debug_global().failures("os_file.sync"), uint64_t{1});
+  CHECK_EQ(ut_debug_global().failures("wal.write_header"), uint64_t{0});
+  CHECK(!file_exists(dir.file(wal_file_name(2).c_str())));
+  ut_debug_global().disarm("wal.write_header");
+
+  seq = previous;
+  REQUIRE(append_record(*log, "two", 3, seq).ok());
+  CHECK_EQ(seq, batch_seq_t{2});
+  CHECK(file_exists(dir.file(wal_file_name(2).c_str())));
+  CHECK(log->sync().ok());
+  CHECK(wal::destroy(log).ok());
+
+  std::vector<std::string> payloads;
+  CHECK(read_wal(dir, payloads));
+  CHECK((payloads == std::vector<std::string>{"one", "two"}));
+}
+
 /** Rotation failed before the new group was written; its sequence is unused. */
 static void test_rotation_failure() {
   test_dir_t dir;
@@ -599,6 +669,11 @@ int main(int argc, char **argv) {
       {"failure/sync", [] { test_failure(false); }},
       {"failure/partial_write", [] { test_failure(true); }},
       {"rotation_failure", test_rotation_failure},
+      {"rotation_old_file_sync_failure", test_rotation_old_file_sync_failure},
+      {"rotate_before_sync_open",
+       [] { test_rotate_during_sync("wal.before_sync_open"); }},
+      {"rotate_during_sync",
+       [] { test_rotate_during_sync("wal.before_file_sync"); }},
       {"file_failure", test_file_failure},
       {"purge_failure", test_purge_failure},
       {"truncate_failure", test_truncate_failure},

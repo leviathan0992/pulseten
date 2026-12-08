@@ -249,7 +249,7 @@ newest file can have an unsynced tail. Called only by the group leader.
 @return DB_SUCCESS or DB_IO_ERROR */
 db_status_t wal::rotate(batch_seq_t first_seq) {
   ut_ad(m_io_mutex.is_owned());
-  ut_ad(first_seq == m_next_seq && first_seq > m_file_first_seq);
+  ut_ad(first_seq == m_next_seq && first_seq > m_file_first_seq.load());
 
   os_file_t file;
 
@@ -270,8 +270,8 @@ db_status_t wal::rotate(batch_seq_t first_seq) {
   m_write_offset = WAL_FILE_HEADER_BYTES;
 
   ut_lock_guard_t lock(m_state_mutex);
-  m_closed_files.push_back(m_file_first_seq);
-  m_file_first_seq = first_seq;
+  m_closed_files.push_back(m_file_first_seq.load());
+  m_file_first_seq.store(first_seq);
 
   return (DB_SUCCESS);
 }
@@ -378,7 +378,7 @@ db_status_t wal::create_first_file(uint64_t wal_id, bool sync) {
   }
 
   m_sync = sync;
-  m_file_first_seq = 1;
+  m_file_first_seq.store(1);
 
   return (DB_SUCCESS);
 }
@@ -710,7 +710,7 @@ db_status_t wal::open_low(const char *dir, wal_replay_callback_t apply,
     }
 
     recovery.m_wal_id = m_wal_id;
-    recovery.m_first_seq = m_file_first_seq;
+    recovery.m_first_seq = m_file_first_seq.load();
     recovery.m_end_offset = m_write_offset;
 
     return (DB_SUCCESS);
@@ -739,7 +739,7 @@ db_status_t wal::open_low(const char *dir, wal_replay_callback_t apply,
 
   m_write_offset = recovery.m_end_offset;
   m_next_seq = recovery.m_last_seq + 1;
-  m_file_first_seq = file_first_seqs.back();
+  m_file_first_seq.store(file_first_seqs.back());
   m_closed_files.assign(file_first_seqs.begin(), file_first_seqs.end() - 1);
 
   return (DB_SUCCESS);
@@ -778,13 +778,16 @@ db_status_t wal::purge(batch_seq_t flushed_seq) {
   {
     ut_lock_guard_t io(m_io_mutex);
 
+    /* Storage holds only writes the WAL had. */
+    ut_a(flushed_seq < m_next_seq);
+
     /* Close a fully stored active file so the loop below deletes it; an
     idle database then keeps only a header-only file. */
     if (m_write_offset > WAL_FILE_HEADER_BYTES &&
         flushed_seq + 1 == m_next_seq) {
       if (const db_status_t err = rotate(m_next_seq); !err.ok()) {
         return (err.with_context("cannot rotate stored WAL file " +
-                                 wal_file_name(m_file_first_seq)));
+                                 wal_file_name(m_file_first_seq.load())));
       }
     }
   }
@@ -797,15 +800,13 @@ db_status_t wal::purge(batch_seq_t flushed_seq) {
     {
       ut_lock_guard_t lock(m_state_mutex);
 
-      /* Storage holds only writes the WAL had. */
-      ut_a(flushed_seq < m_next_seq);
-
       if (m_closed_files.empty()) {
         return (DB_SUCCESS);
       }
 
-      const batch_seq_t next_first =
-          m_closed_files.size() > 1 ? m_closed_files[1] : m_file_first_seq;
+      const batch_seq_t next_first = m_closed_files.size() > 1
+                                         ? m_closed_files[1]
+                                         : m_file_first_seq.load();
 
       /* A closed file holds only stored records exactly when the
       next file starts at or before the first not stored record. */
@@ -935,7 +936,7 @@ db_status_t wal::append(batch_seq_t first_seq, const wal_record_t *records,
     return (err);
   }
 
-  /* Serialize encoding, rotation and append with explicit WAL sync. */
+  /* Serialize encoding, rotation and append on the active file. */
   ut_lock_guard_t io(m_io_mutex);
 
   /* Each group must continue the existing WAL sequence. */
@@ -969,7 +970,7 @@ db_status_t wal::append(batch_seq_t first_seq, const wal_record_t *records,
 
   if (!err.ok()) {
     return (err.with_context("cannot write WAL file " +
-                             wal_file_name(m_file_first_seq))
+                             wal_file_name(m_file_first_seq.load()))
                 .with_code(DB_OUTCOME_UNKNOWN));
   }
 
@@ -984,43 +985,46 @@ db_status_t wal::append(batch_seq_t first_seq, const wal_record_t *records,
 
     if (!err.ok()) {
       return (err.with_context("cannot sync WAL file " +
-                               wal_file_name(m_file_first_seq))
+                               wal_file_name(m_file_first_seq.load()))
                   .with_code(DB_OUTCOME_UNKNOWN));
     }
   }
 
   /* Advance append state only after every required I/O step succeeds. */
   m_write_offset += bytes;
+  m_next_seq += count;
 
+#ifdef PT_TESTING
   {
     ut_lock_guard_t lock(m_state_mutex);
-
-    m_next_seq += count;
-#ifdef PT_TESTING
     m_records_written += count;
     m_groups_written++;
-#endif
   }
+#endif
 
   return (DB_SUCCESS);
 }
 
-/** Sync the published current file while excluding append and rotation. */
+/** Sync the WAL prefix published before this call. */
 db_status_t wal::sync() {
-  ut_lock_guard_t io(m_io_mutex);
-
   if (const db_status_t err = UT_DEBUG_FAULT("wal.sync"); !err.ok()) {
     return (err);
   }
 
   /* Reopen by name so a missing WAL cannot be hidden by an open descriptor. */
-  const std::string path = wal_path(m_dir, wal_file_name(m_file_first_seq));
+  const batch_seq_t first_seq = m_file_first_seq.load();
+  const std::string path = wal_path(m_dir, wal_file_name(first_seq));
+
+  UT_DEBUG_SYNC("wal.before_sync_open");
+
   os_file_t file = OS_FILE_CLOSED;
   if (const db_status_t err =
           os_file_open(path.c_str(), os_file_open_mode_t::OS_FILE_OPEN, file);
       !err.ok()) {
     return (err);
   }
+
+  UT_DEBUG_SYNC("wal.before_file_sync");
 
   const db_status_t err = os_file_sync(file);
   static_cast<void>(os_file_close(file));
@@ -1037,7 +1041,7 @@ void wal::stats(wal::stats_t &stats) {
   stats.m_records = m_records_written;
   stats.m_groups = m_groups_written;
 #endif
-  stats.m_file_count = m_closed_files.size() + (m_file_first_seq != 0);
+  stats.m_file_count = m_closed_files.size() + (m_file_first_seq.load() != 0);
 
   return;
 }

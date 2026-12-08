@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "ut.h"
+#include "ut_debug.h"
 
 /** Record the error captured at the failed system call.
 @param[in]  error_number  errno of the failed call; 0 for an unexpected EOF
@@ -171,6 +172,11 @@ db_status_t os_file_read(os_file_t file, void *buf, size_t n, uint64_t offset) {
 
 /** Sync file data and size using the platform's supported operation. */
 db_status_t os_file_sync(os_file_t file) {
+#ifdef PT_TESTING
+  if (const db_status_t err = UT_DEBUG_FAULT("os_file.sync"); !err.ok()) {
+    return (err);
+  }
+#endif
   int ret;
 
 #if defined(__APPLE__)

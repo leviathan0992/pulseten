@@ -60,10 +60,9 @@ static inline db_status_t test_storage_append(storage &st, batch_seq_t base_seq,
   return (storage_test_access::append(st, base_seq, writes, n));
 }
 
-/** Select and expire partitions under the flush and snapshot locks. */
+/** Hold the flush lock from candidate selection through expiry. */
 static inline db_status_t test_storage_expire(storage &st, int64_t end_day) {
   const auto flush = storage_test_access::lock_flush(st);
-  const auto snapshot = storage_test_access::lock_snapshot(st);
   std::vector<storage_partition_key_t> expired_partitions;
   storage_test_access::collect_expired_partitions(
       st, (end_day * 24 + 1) * UT_HOUR_US, 1, expired_partitions);

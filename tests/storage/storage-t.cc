@@ -1439,7 +1439,6 @@ static void test_mixed_span_expiry() {
 
   {
     const auto flush = storage_test_access::lock_flush(*st);
-    const auto snapshot = storage_test_access::lock_snapshot(*st);
     std::vector<storage_partition_key_t> expired_partitions;
     storage_test_access::collect_expired_partitions(*st, (0 + 1) * UT_HOUR_US,
                                                     1, expired_partitions);

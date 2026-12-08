@@ -16,6 +16,7 @@
 #ifndef wal_h
 #define wal_h
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -250,7 +251,8 @@ class wal final : private ut_noncopyable {
   db_status_t append(batch_seq_t first_seq, const wal_record_t *records,
                      size_t count);
 
-  /** Sync earlier appended groups, excluding append and rotation. */
+  /** Sync earlier appended groups. Storage serializes this call with purge;
+  later appends may proceed concurrently. */
   db_status_t sync();
 
   /** Remove files whose records are all stored, after syncing the active
@@ -332,8 +334,7 @@ class wal final : private ut_noncopyable {
 
   /* ========================= Active WAL I/O ========================= */
 
-  /** Protects this group and serializes append, rotation and sync.
-  Held during I/O; acquired before m_state_mutex. */
+  /** Serializes append and rotation. Acquired before m_state_mutex. */
   ut_mutex_t m_io_mutex;
 
   /** Active file descriptor; closed during teardown. */
@@ -341,6 +342,9 @@ class wal final : private ut_noncopyable {
 
   /** Next byte offset in the active file. */
   uint64_t m_write_offset{WAL_FILE_HEADER_BYTES};
+
+  /** Expected first sequence of the next append, protected by m_io_mutex. */
+  batch_seq_t m_next_seq{1};
 
   /** Owned encoding buffer, reused between appends. */
   unsigned char *m_buffer{nullptr};
@@ -350,20 +354,15 @@ class wal final : private ut_noncopyable {
 
   /* ================= File metadata and counters ================== */
 
-  /** Protects this group; sequence fields also permit I/O-lock reads as noted.
-  Never held during I/O. */
+  /** Protects the closed file list and test counters. Never held during I/O. */
   ut_mutex_t m_state_mutex;
 
   /** First sequences of closed WAL files, oldest first. */
   std::deque<batch_seq_t> m_closed_files;
 
   /** First sequence in the active file, or zero before initialization.
-  After open, read under either mutex; update while holding both. */
-  batch_seq_t m_file_first_seq{0};
-
-  /** Expected first sequence of the next append. After open, read under either
-  m_io_mutex or m_state_mutex; update while holding both. */
-  batch_seq_t m_next_seq{1};
+  Rotation publishes it after syncing the old file and creating the new one. */
+  std::atomic<batch_seq_t> m_file_first_seq{0};
 
 #ifdef PT_TESTING
   /** Records and groups written successfully by this handle. */
