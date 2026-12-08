@@ -2289,18 +2289,10 @@ db_status_t storage::prepare_append(batch_seq_t base_seq,
   return (DB_SUCCESS);
 }
 
-/** Publish a prepared transaction while excluding new query snapshots. */
-db_status_t storage::commit_append(storage_catalog_t &next) {
+/** Install the catalog changes of a committed flush. */
+void storage::publish_append(storage_catalog_t &next) {
   ut_ad(m_flush_mutex.is_owned());
   ut_ad(m_snapshot_mutex.is_owned());
-
-  UT_DEBUG_SYNC("storage.append.commit_locked");
-
-  /* Publish only after COMMIT confirms the transaction. Failed operations
-  leave the committed catalog unchanged, including uncertain outcomes. */
-  if (const db_status_t err = m_session.commit(); !err.ok()) {
-    return (err);
-  }
 
   for (auto &[name, table] : next.m_time_series_tables) {
     const auto existing = m_catalog.m_time_series_tables.find(name);
@@ -2325,7 +2317,7 @@ db_status_t storage::commit_append(storage_catalog_t &next) {
   m_catalog.m_flushed_seq = next.m_flushed_seq;
   m_catalog.m_next_table_id = next.m_next_table_id;
 
-  return (DB_SUCCESS);
+  return;
 }
 
 /* ============================ Recovery ============================== */
@@ -3382,19 +3374,30 @@ db_status_t storage::flush_low(flush_info_t &info, batch_seq_t through) {
     return (err);
   }
 
-  /* Keep COMMIT, catalog publication and retirement in one snapshot change. */
   ut_write_lock<> snapshot(m_snapshot_mutex);
-
   if (const db_status_t err = status(); !err.ok()) {
     return (m_session.rollback(err));
   }
 
-  if (const db_status_t err = commit_append(next); !err.ok()) {
-    /* Fence before a waiting query can compare the catalog to DuckDB. */
-    set_status(err);
+  /* Invalidate optimistic readers before DuckDB can expose the new prefix.
+  Later writes may publish while the flush mutex keeps this prefix fixed. */
+  m_flush_committing = true;
+  advance_snapshot_version();
+  snapshot.unlock();
 
-    return (err);
+  UT_DEBUG_SYNC("storage.append.committing");
+  const db_status_t committed = m_session.commit();
+  if (!committed.ok()) {
+    set_status(committed);
   }
+
+  UT_DEBUG_SYNC("storage.append.before_publish");
+  snapshot.lock();
+  m_flush_committing = false;
+  if (!committed.ok()) {
+    return (committed);
+  }
+  publish_append(next);
 
   const batch_seq_t flushed_seq = base_seq + entries.size();
   ut_a(m_catalog.m_flushed_seq == flushed_seq);
@@ -3775,16 +3778,16 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
                                    memtable::snapshot_t &pin,
                                    query_snapshot_t &snapshot,
                                    const query_cancel *cancel) {
-  constexpr unsigned optimistic_attempts = 2;
+  unsigned attempts_left = 2;
   pt_duckdb_session session(conn);
 
-  for (unsigned attempt = 0;; ++attempt) {
+  for (;;) {
     /* Under sustained publication, exclude storage writers before fixing the
     snapshot. An open flush transaction could otherwise be waiting to commit
     while FORCE CHECKPOINT holds DuckDB's transaction-start lock. */
     ut_unique_lock_t flush(m_flush_mutex, std::defer_lock);
 
-    if (attempt == optimistic_attempts) {
+    if (attempts_left == 0) {
       UT_DEBUG_SYNC("db.before_snapshot_flush_lock");
 
       if (!storage_snapshot_lock(flush, cancel)) {
@@ -3801,8 +3804,15 @@ db_status_t storage::take_snapshot(duckdb_connection conn,
       return (err);
     }
 
+    if (m_flush_committing) {
+      /* Release snapshot S before waiting for the flush to publish or fence. */
+      attempts_left = 0;
+      continue;
+    }
+
     const uint64_t version = m_snapshot_version;
     if (!flush.owns_lock()) {
+      --attempts_left;
       lock.unlock();
 
       UT_DEBUG_SYNC("db.before_snapshot_transaction");

@@ -1800,7 +1800,7 @@ static void test_flush_catalog_snapshot() {
   ut_debug_global().set(
       "storage.append.before_commit", [&] { prepared.set(); }, 1);
   ut_debug_global().set(
-      "storage.append.commit_locked", [&] { committing.set(); }, 1);
+      "storage.append.committing", [&] { committing.set(); }, 1);
 
   db_cursor *cursor = nullptr;
   db_status_t query_status, flush_status;
@@ -1903,49 +1903,91 @@ static void test_snapshot_during_flush_prepare() {
   db_close(database);
 }
 
-/** A waiting query observes the fence set by an uncertain flush commit. */
-static void test_snapshot_waiting_on_failed_flush() {
+/** New writes publish while COMMIT runs. Snapshots wait for the complete
+prefix publication or the fence, including an optimistic reader already
+starting its DuckDB transaction when COMMIT became visible. */
+static void test_snapshot_during_flush_commit(bool fail) {
   ut_debug_scope debug_scope;
   test_dir_t dir;
   db *database = open_declarations(dir, daily_partition_options());
   REQUIRE(write_id(*database, 1).ok());
 
-  ut_event_t committing, resume_flush, taking_snapshot, opened;
+  ut_event_t reader_ready, start_transaction, paused, resume_flush, waiting;
+  if (!fail) {
+    ut_debug_global().set(
+        "db.before_snapshot_transaction",
+        [&] {
+          reader_ready.set();
+          start_transaction.wait();
+        },
+        1);
+  }
   ut_debug_global().set(
-      "storage.append.commit_locked",
+      fail ? "storage.append.committing" : "storage.append.before_publish",
       [&] {
-        committing.set();
+        paused.set();
         resume_flush.wait();
       },
       1);
   ut_debug_global().set(
-      "db.before_query_snapshot", [&] { taking_snapshot.set(); }, 1);
+      "db.before_snapshot_flush_lock", [&] { waiting.set(); }, 1);
 
   db_status_t flush_status, query_status;
-  std::thread flusher([&] {
-    db::flush_info_t info;
-    flush_status = database->flush(info);
-  });
-  require_progress(committing.wait_for(std::chrono::seconds(5)));
-
   db_cursor *cursor = nullptr;
-  std::thread reader([&] {
-    query_status = database->open_cursor("SELECT id FROM k", false, &cursor);
-    opened.set();
-  });
-  require_progress(taking_snapshot.wait_for(std::chrono::seconds(5)));
-  CHECK(!opened.wait_for(std::chrono::milliseconds(30)));
+  const auto query = [&] {
+    query_status =
+        database->open_cursor("SELECT id FROM k ORDER BY id", false, &cursor);
+  };
+  std::thread reader;
+  if (!fail) {
+    reader = std::thread(query);
+    require_progress(reader_ready.wait_for(std::chrono::seconds(5)));
+  }
+  db::flush_info_t info;
+  std::thread flusher([&] { flush_status = database->flush(info); });
+  require_progress(paused.wait_for(std::chrono::seconds(5)));
 
-  ut_debug_global().arm("storage.commit", DB_IO_ERROR);
+  if (fail) {
+    reader = std::thread(query);
+  } else {
+    start_transaction.set();
+  }
+  require_progress(waiting.wait_for(std::chrono::seconds(5)));
+
+  ut_event_t published;
+  db_status_t written;
+  std::thread writer([&] {
+    written = write_id(*database, 2);
+    published.set();
+  });
+  require_progress(published.wait_for(std::chrono::seconds(5)));
+  writer.join();
+  CHECK(written.ok());
+
+  if (fail) {
+    ut_debug_global().arm("storage.commit", DB_IO_ERROR);
+  }
   resume_flush.set();
-  require_progress(opened.wait_for(std::chrono::seconds(5)));
   reader.join();
   flusher.join();
-
-  CHECK_EQ(flush_status.code(), DB_OUTCOME_UNKNOWN);
-  CHECK_EQ(query_status.code(), DB_FENCED);
-  CHECK(cursor == nullptr);
-  db_cursor::destroy(cursor);
+  if (fail) {
+    CHECK_EQ(flush_status.code(), DB_OUTCOME_UNKNOWN);
+    CHECK_EQ(query_status.code(), DB_FENCED);
+    CHECK(cursor == nullptr);
+    db_close(database);
+    database = open_declarations(dir, daily_partition_options());
+  } else {
+    REQUIRE(flush_status.ok());
+    CHECK_EQ(info.m_writes, 1);
+    REQUIRE(query_status.ok());
+    query_rows_t rows;
+    REQUIRE(cursor->fetch(rows).ok());
+    REQUIRE(rows.size() == 2);
+    CHECK_EQ(rows[0][0].m_integer, int64_t{1});
+    CHECK_EQ(rows[1][0].m_integer, int64_t{2});
+    db_cursor::destroy(cursor);
+  }
+  CHECK(all_ids(*database) == std::vector<int64_t>({1, 2}));
   db_close(database);
 }
 
@@ -2719,8 +2761,10 @@ int main(int argc, char **argv) {
       {"create_waits_for_storage", test_create_waits_for_storage},
       {"flush_catalog_snapshot", test_flush_catalog_snapshot},
       {"snapshot_during_flush_prepare", test_snapshot_during_flush_prepare},
+      {"snapshot_during_flush_commit",
+       [] { test_snapshot_during_flush_commit(false); }},
       {"snapshot_waiting_on_failed_flush",
-       test_snapshot_waiting_on_failed_flush},
+       [] { test_snapshot_during_flush_commit(true); }},
       {"snapshot_with_force_checkpoint", test_snapshot_with_force_checkpoint},
       {"snapshot_version_retry/catalog",
        [] { test_snapshot_version_retry(true); }},

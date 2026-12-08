@@ -88,7 +88,7 @@ db, err := pulseten.Open("./metrics", &opts)
 | `m_write_lock_timeout_ms` | `WriteLockTimeout` | 0（一直等） | 写入、建表、修改和删表时每次等待表锁的上限。 |
 | `m_memtable_limit_bytes` | `MemtableLimitBytes` | 128 MiB | 内存中未落盘数据达到该值时，写入等待；0 表示从不等待。 |
 | `m_memtable_flush_percent` | `MemtableFlushPercent` | 50 | 待落盘列数据达到 memtable 上限的这一百分比时触发刷盘，取值 1–100。容量上限为 0 时关闭字节触发条件。 |
-| `m_wal_file_size_bytes` | `WALFileSizeBytes` | 64 MiB | WAL 达到该大小时切换到新文件。 |
+| `m_wal_file_size_bytes` | `WALFileSizeBytes` | 128 MiB | WAL 达到该大小时切换到新文件。 |
 | `m_partition_duration_hours` | `PartitionDurationHours` | 24 | 每个时间分区的小时数，创建数据库时确定。 |
 | `m_retention_hours` | `RetentionHours` | 0（全部保留） | 没有单独设置的表使用的默认保留期。 |
 | `m_max_future_skew_seconds` | `MaxFutureSkew` | 0（关闭） | 拒绝超过这么远的未来时间点。 |
@@ -149,6 +149,17 @@ err := db.Write("cpu",
 ```
 
 Go 中字段的类型由 Go 值决定：`bool` 是 `BOOLEAN`，整数是 `BIGINT`，`float32` 和 `float64` 是 `DOUBLE`，`string` 是 `VARCHAR`。无符号整数的值必须能放进有符号 64 位整数。时间精确到微秒。
+
+各行的字段名相同且类型都是 `DOUBLE` 时，可以用 `WriteFloat64` 直接传入 Unix 微秒时间戳和按行排列的数值。如需写入标签，可在 `Tags` 中为每行传入一个标签切片。
+
+```go
+now := time.Now().UnixMicro()
+err := db.WriteFloat64("cpu", pulseten.Float64Batch{
+	FieldNames: []string{"usage", "idle"},
+	TimeMicros: []int64{now, now + 1},
+	Values:     []float64{12.5, 87.5, 17.0, 83.0},
+})
+```
 
 **尽量批量写入。** 每次调用都有固定开销，吞吐来自大批量：每次几百到几千个数据点。一批最多 65,536 个数据点、约 8 MiB 数据，且数据点最多落在 32 个不同的 UTC 日期上。一批内的数据点不需要按时间排序，不同调用也可以写入任意时间。
 

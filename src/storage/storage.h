@@ -556,9 +556,9 @@ class storage final : private ut_noncopyable {
                              const storage_write_t *writes, size_t n,
                              storage_catalog_t &next);
 
-  /** Commit the staged writes and publish their catalog on success.
+  /** Publish the catalog after the staged writes have committed.
   The caller holds m_flush_mutex and m_snapshot_mutex exclusively. */
-  db_status_t commit_append(storage_catalog_t &next);
+  void publish_append(storage_catalog_t &next);
 
   /** Collect partitions ending at or before each table's retention cutoff.
   The caller holds m_flush_mutex through expire_partitions(). */
@@ -686,7 +686,8 @@ class storage final : private ut_noncopyable {
   /** Drop whole partitions past their table's retention cutoff. */
   db_status_t expire(int64_t now_us);
 
-  /** Record a change to the committed catalog or visible memtable boundary. */
+  /** Invalidate optimistic snapshots after a boundary change or before COMMIT.
+   */
   void advance_snapshot_version() {
     ut_ad(m_snapshot_mutex.is_owned());
 
@@ -781,7 +782,10 @@ class storage final : private ut_noncopyable {
   a query fixes its snapshot. Take exclusive mode to publish changes. */
   ut_shared_mutex_t m_snapshot_mutex;
 
-  /** Version of the committed catalog and visible memtable boundary. */
+  /** Protected by m_snapshot_mutex. New snapshots wait for publication. */
+  bool m_flush_committing{false};
+
+  /** Generation used to invalidate optimistic snapshots. */
   uint64_t m_snapshot_version{0};
 
   /** Storage transaction state, protected by m_flush_mutex. */

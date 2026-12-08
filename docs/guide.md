@@ -88,7 +88,7 @@ db, err := pulseten.Open("./metrics", &opts)
 | `m_write_lock_timeout_ms` | `WriteLockTimeout` | 0 (wait forever) | Bound on each table lock wait of a write, create, set or drop. |
 | `m_memtable_limit_bytes` | `MemtableLimitBytes` | 128 MiB | Writes wait while this much unflushed data is in memory; 0 never waits. |
 | `m_memtable_flush_percent` | `MemtableFlushPercent` | 50 | Flush when pending column bytes reach this percentage of the memtable limit (1–100). A zero byte limit disables this trigger. |
-| `m_wal_file_size_bytes` | `WALFileSizeBytes` | 64 MiB | Size at which the WAL starts a new file. |
+| `m_wal_file_size_bytes` | `WALFileSizeBytes` | 128 MiB | Size at which the WAL starts a new file. |
 | `m_partition_duration_hours` | `PartitionDurationHours` | 24 | Hours per time partition; fixed when the database is created. |
 | `m_retention_hours` | `RetentionHours` | 0 (keep all) | Default retention for tables without their own. |
 | `m_max_future_skew_seconds` | `MaxFutureSkew` | 0 (off) | Reject points further than this in the future. |
@@ -149,6 +149,17 @@ err := db.Write("cpu",
 ```
 
 In Go, a field's type follows its Go value: `bool` is `BOOLEAN`, integers are `BIGINT`, `float32` and `float64` are `DOUBLE`, and `string` is `VARCHAR`. Unsigned values must fit a signed 64-bit integer. Times keep microsecond precision.
+
+When all rows share the same DOUBLE fields, use `WriteFloat64` to pass timestamps in Unix microseconds and values in row-major order. To include tags, supply one tag slice per row in `Tags`.
+
+```go
+now := time.Now().UnixMicro()
+err := db.WriteFloat64("cpu", pulseten.Float64Batch{
+	FieldNames: []string{"usage", "idle"},
+	TimeMicros: []int64{now, now + 1},
+	Values:     []float64{12.5, 87.5, 17.0, 83.0},
+})
+```
 
 **Batch generously.** Each call has a fixed cost, so throughput comes from large batches: hundreds to thousands of points per call. A batch holds at most 65,536 points and about 8 MiB of data, and its points may fall on at most 32 different UTC days. Points within a batch need not be in time order, and different calls may write any times.
 

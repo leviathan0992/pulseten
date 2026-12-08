@@ -39,7 +39,12 @@ db_status_t storage_test_access::append(storage &st, batch_seq_t base_seq,
 
   const auto snapshot = lock_snapshot(st);
 
-  return (st.commit_append(next));
+  if (const db_status_t err = st.m_session.commit(); !err.ok()) {
+    return (err);
+  }
+  st.publish_append(next);
+
+  return (DB_SUCCESS);
 }
 
 void storage_test_access::collect_expired_partitions(

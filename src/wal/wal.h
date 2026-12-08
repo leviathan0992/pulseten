@@ -117,7 +117,7 @@ bool wal_record_crc_valid(const unsigned char *b, size_t len);
 /* ============================ WAL files ============================ */
 
 /** Default size at which a new file is started. */
-#define WAL_DEFAULT_FILE_SIZE_BYTES (64 * 1024 * 1024)
+#define WAL_DEFAULT_FILE_SIZE_BYTES (128 * 1024 * 1024)
 
 /** One write to append to the WAL. */
 struct wal_record_t {
