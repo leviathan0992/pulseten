@@ -64,11 +64,11 @@ flowchart LR
 
 ## 性能
 
-PulseTen 与 Prometheus TSDB 和 SQLite 在 TSBS `cpu-only` 场景下进行了对比：1000 台主机每 10 秒上报 10 个 CPU 使用率指标，持续 3 天，共约 2600 万行。各引擎先批量写入，再分别查询单台主机、少量主机和全部主机。图中从所有引擎都支持的查询里选了 4 类（TSBS 共 16 类）。
+PulseTen 与 Prometheus TSDB 和 SQLite 在 TSBS `cpu-only` 场景下进行了对比：100 台主机每 10 秒上报 10 个 CPU 使用率指标，持续 3 天，共约 260 万行，所有引擎都绑定在 Intel Celeron J1900 的同样 2 个核上。各引擎先批量写入，再分别查询单台主机、少量主机和全部主机。图中从所有引擎都支持的查询里选了 4 类（TSBS 共 16 类）。
 
-![1000 台主机下的写入吞吐、磁盘占用和查询延迟](docs/assets/benchmark.svg)
+![100 台主机、2 个核下的写入吞吐、磁盘占用和查询延迟](docs/assets/benchmark.svg)
 
-测试环境和完整结果见 [docs/benchmark.md](docs/benchmark.md)，包括 100 台和 1000 台主机下全部 16 类查询。
+测试环境和完整结果见 [docs/benchmark.md](docs/benchmark.md)，包括全部 16 类查询。
 
 ## 示例
 
