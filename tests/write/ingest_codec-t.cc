@@ -281,6 +281,24 @@ static void test_truncated_and_extended_payloads() {
   return;
 }
 
+/** Recovery rejects malformed UTF-8 even when the string length is valid. */
+static void test_invalid_string_value() {
+  ingest_field_t field = field_str("s", "abcdefghijklm");
+  ingest_point_t p = point(TEST_BASE_TIME_US, nullptr, 0, &field, 1);
+  ingest_plan_t plan;
+  REQUIRE(plan_for(nullptr, "m", &p, 1, plan).ok());
+
+  std::string payload;
+  ingest_encode(plan, payload);
+  REQUIRE(payload.ends_with("abcdefghijklm"));
+  payload.back() = static_cast<char>(0xff);
+
+  ingest_plan_t decoded;
+  CHECK(ingest_decode(reinterpret_cast<const unsigned char *>(payload.data()),
+                      payload.size(), decoded)
+            .code() == DB_CORRUPTION);
+}
+
 /** A payload with any single bit flipped is rejected, or decodes to a plan
 that encodes back to it; it is never read out of bounds. */
 static void test_payload_bit_flips() {
@@ -414,6 +432,7 @@ int main(int argc, char **argv) {
       {"column_prefix_header", test_column_prefix_header},
       {"truncated_and_extended_payloads", test_truncated_and_extended_payloads},
       {"payload_bit_flips", test_payload_bit_flips},
+      {"invalid_string_value", test_invalid_string_value},
       {"inconsistent_header", test_inconsistent_header},
 #ifdef PT_DEBUG
       {"invalid_batch_layout", test_invalid_batch_layout},

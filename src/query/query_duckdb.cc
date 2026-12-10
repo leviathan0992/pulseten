@@ -120,6 +120,13 @@
 #include "pt_duckdb.h"
 #include "ut.h"
 
+/** Small flushes spread across partitions can fill a smaller row group. */
+void pt_duckdb_configure_row_groups(duckdb_config handle) noexcept {
+  duckdb::DBConfig *config = reinterpret_cast<duckdb::DBConfig *>(handle);
+  config->options.main_database_options["row_group_size"] =
+      duckdb::Value::UBIGINT(16384);
+}
+
 /** Read the native byte count before it is rounded for display by SQL. */
 uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection conn) {
   const duckdb::Connection *native =

@@ -35,6 +35,9 @@ constexpr uint64_t PT_DUCKDB_MAX_MEMORY_LIMIT_BYTES = uint64_t{1} << 53;
 /** Largest explicit execution thread count accepted by PulseTen. */
 constexpr uint32_t PT_DUCKDB_MAX_THREADS = 1024;
 
+/** Set the target row group size for the main DuckDB database. */
+void pt_duckdb_configure_row_groups(duckdb_config handle) noexcept;
+
 /** Read the effective memory_limit in bytes before publishing the database. */
 uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection conn);
 

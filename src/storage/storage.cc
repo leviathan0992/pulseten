@@ -894,6 +894,7 @@ db_status_t storage::open_database(const char *path, duckdb_config &config,
   /* Open the existing database file or create a new one with these settings. */
   char *error = nullptr;
 
+  pt_duckdb_configure_row_groups(config);
   const duckdb_state result = duckdb_open_ext(path, &m_duckdb, config, &error);
 
   /* Preserve the diagnostic before releasing DuckDB's error text. */
@@ -1876,7 +1877,8 @@ class storage_chunk final : private ut_noncopyable {
     ut_ad(start <= values.m_string_data.size() &&
           len <= values.m_string_data.size() - start);
 
-    duckdb_vector_assign_string_element_len(
+    /* Both ingest and WAL recovery validate UTF-8 before flush. */
+    duckdb_unsafe_vector_assign_string_element_len(
         m_vectors[column], dest, values.m_string_data.data() + start, len);
   }
 

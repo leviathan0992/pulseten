@@ -51,6 +51,7 @@ static void test_dense_range() {
   REQUIRE(database->write("m", 1, &initial, 1).ok());
 
   constexpr size_t n = 4111;
+  const char *strings[] = {"", "abcdefghijkl", "abcdefghijklm"};
   std::vector<ingest_field_t> fields(4 * n);
   std::vector<ingest_point_t> points(n);
   for (size_t i = 0; i < n; ++i) {
@@ -58,7 +59,7 @@ static void test_dense_range() {
     f[0] = field_int("id", i);
     f[1] = field_double("v", i + 0.5);
     f[2] = field_bool("flag", i % 2 == 0);
-    f[3] = field_str("s", i % 2 == 0 ? "" : "value");
+    f[3] = field_str("s", strings[i % 3]);
     points[i] = point(i, nullptr, 0, f, i == n - 2 ? 3 : 4);
   }
   REQUIRE(database->write("m", 1, points.data(), points.size()).ok());
@@ -76,8 +77,9 @@ static void test_dense_range() {
                     "IS NULL AND s IS NULL) OR "
                     "(epoch_us(time) = id AND v = id + 0.5 AND flag = (id % 2 "
                     "= 0) AND s IS NOT DISTINCT FROM "
-                    "CASE WHEN id = 4109 THEN NULL WHEN flag THEN '' ELSE "
-                    "'value' END))), count(DISTINCT id), min(id), max(id) "
+                    "CASE WHEN id = 4109 THEN NULL WHEN id % 3 = 0 THEN '' "
+                    "WHEN id % 3 = 1 THEN 'abcdefghijkl' ELSE 'abcdefghijklm' "
+                    "END))), count(DISTINCT id), min(id), max(id) "
                     "FROM m",
                     result)
               .ok());

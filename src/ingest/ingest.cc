@@ -953,12 +953,12 @@ bool ingest_reader::read_column(uint32_t n_rows, batch_column_t &col) {
 
         case data_type_t::VARCHAR: {
           const uint32_t len = read_u32();
-          const unsigned char *p = read_bytes(len);
-          if (p == nullptr) {
+          const char *data = reinterpret_cast<const char *>(read_bytes(len));
+          if (data == nullptr || !ingest_validate_utf8(data, len)) {
             return (false);
           }
 
-          col.m_string_data.append(reinterpret_cast<const char *>(p), len);
+          col.m_string_data.append(data, len);
           break;
         }
       }
