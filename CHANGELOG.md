@@ -2,6 +2,23 @@
 
 All notable changes to PulseTen. Each section is also published as the GitHub release of its version.
 
+## 0.1.0-rc.3
+
+### Upgrading from rc.2
+
+- The C options structure grew by one field, `m_memtable_flush_percent`. Rebuild C and C++ callers against the rc.3 header and library together. Initialize options with `pulseten_options_init()` in C or `DefaultOptions()` in Go to pick up the default of 50 percent.
+
+### Added
+
+- Go applications can use `DB.WriteFloat64` with a `Float64Batch` to write timestamps, optional tags and rows that share the same DOUBLE fields. It has the same batch atomicity and durability as `DB.Write`.
+
+### Changed
+
+- Background flushes are due when pending writes reach 204,800 rows across all tables, use 50 percent of the memtable byte limit, or reach the flush interval. The default interval increased from 200 ms to 1 second. The byte threshold is configurable with `m_memtable_flush_percent` in C and `MemtableFlushPercent` in Go.
+- PulseTen now embeds DuckDB v2.0.1, uses 16,384-row groups for new databases and sets DuckDB's automatic checkpoint threshold to 128 MiB.
+- Time-range queries copy only the relevant partitions into their snapshots. Background flushes release the snapshot lock while committing to DuckDB, and WAL synchronization allows concurrent appends.
+- Go batch writes reuse their allocation arena. On x86-64 CPUs with SSE4.2, PulseTen uses hardware CRC32C for checksums.
+
 ## 0.1.0-rc.2
 
 The second release candidate of PulseTen 0.1.0.
