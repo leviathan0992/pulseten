@@ -68,7 +68,7 @@ PulseTen is compared with Prometheus TSDB and SQLite on the TSBS `cpu-only` use 
 
 ![Ingestion throughput, disk usage and query latency at 100 hosts on two cores](docs/assets/benchmark.svg)
 
-See [docs/benchmark.md](docs/benchmark.md) for the setup and the full results, including all 16 query types.
+See [docs/benchmark.md](docs/benchmark.md) for the setup and the full results, including all 16 query types and the TSBS `devops` use case.
 
 ## Example
 

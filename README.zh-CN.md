@@ -68,7 +68,7 @@ PulseTen 与 Prometheus TSDB 和 SQLite 在 TSBS `cpu-only` 场景下进行了�
 
 ![100 台主机、2 个核下的写入吞吐、磁盘占用和查询延迟](docs/assets/benchmark.svg)
 
-测试环境和完整结果见 [docs/benchmark.md](docs/benchmark.md)，包括全部 16 类查询。
+测试环境和完整结果见 [docs/benchmark.md](docs/benchmark.md)，包括全部 16 类查询和 TSBS `devops` 场景。
 
 ## 示例
 

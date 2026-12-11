@@ -1,10 +1,17 @@
 # Benchmark
 
-This benchmark compares PulseTen with Prometheus TSDB and SQLite on the TSBS
-`cpu-only` use case: host metrics from 100 hosts, each reporting ten CPU usage
-fields every 10 seconds for 3 days. The data and the queries both come from
-the TSBS generators, with a fixed seed. Each engine ingests the data in bulk,
-then answers 20 queries of each of the 16 TSBS query types.
+This benchmark compares PulseTen with Prometheus TSDB and SQLite on two TSBS
+use cases:
+
+- `cpu-only`: 100 hosts, each reporting ten CPU usage fields every 10 seconds
+  for 3 days.
+- `devops`: the same 100 hosts reporting nine measurements every 10 seconds
+  for 1 day: CPU, disk, disk I/O, kernel, memory, network, nginx, PostgreSQL
+  and Redis, 101 fields in all.
+
+The data and the queries both come from the TSBS generators, with a fixed
+seed. Each engine ingests the data in bulk, then answers 20 queries of each of
+the 16 TSBS query types.
 
 Every engine runs on the same two cores of an Intel Celeron J1900, with the
 rest of the system moved to the other two, so that each one gets the same CPU
@@ -14,22 +21,37 @@ budget.
 
 ## Summary
 
-- **Ingestion.** PulseTen writes 13% more rows per second than Prometheus TSDB
-  through its Go bindings and 16% more through its C API, and 6.6 to 6.8 times
-  as many as SQLite. The Go bindings are within 3% of the C API.
-- **Disk usage.** PulseTen needs 70 to 71 MiB, about 1.9 times Prometheus
-  TSDB's 38 MiB and about an eighth of SQLite's 528 MiB.
+### cpu-only
+
+- **Ingestion.** PulseTen writes 29% more rows per second than Prometheus TSDB
+  through its Go bindings and 31% more through its C API, and 7.5 to 7.6 times
+  as many as SQLite. The Go bindings are within 2% of the C API.
+- **Disk usage.** PulseTen needs 49 MiB, about 1.3 times Prometheus TSDB's
+  38 MiB and about a tenth of SQLite's 528 MiB.
 - **Queries across many hosts.** On queries over 32 hosts or more, PulseTen
-  answers 1.9 to 10.6 times faster than Prometheus TSDB and 6 to 39 times
-  faster than SQLite. `double-groupby-all` takes 102 to 106 ms, against
-  1,087 ms for Prometheus TSDB and 2,957 ms for SQLite.
+  answers 2.0 to 11.2 times faster than Prometheus TSDB and 6 to 42 times
+  faster than SQLite. `double-groupby-all` takes 99 to 103 ms, against
+  1,107 ms for Prometheus TSDB and 2,846 ms for SQLite.
 - **Single-host queries.** On the `single-groupby` queries of one host,
-  Prometheus TSDB answers in 0.33 to 7.6 ms and SQLite in 0.83 to 13 ms, while
-  PulseTen takes 12 to 34 ms. On `high-cpu-1` PulseTen takes 27 to 29 ms,
+  Prometheus TSDB answers in 0.33 to 7.7 ms and SQLite in 0.84 to 13 ms, while
+  PulseTen takes 12 to 33 ms. On `high-cpu-1` PulseTen takes 26 to 29 ms,
   against 9.7 ms for SQLite.
 - **Large results through Go.** `high-cpu-all` returns many rows; PulseTen
-  takes 111 ms through its C API and 283 ms through its Go bindings, which read
+  takes 110 ms through its C API and 267 ms through its Go bindings, which read
   the result row by row.
+
+### devops
+
+- **Ingestion.** PulseTen writes 4% more rows per second than Prometheus TSDB
+  through its C API and 1% fewer through its Go bindings, and 17 to 18 times
+  as many as SQLite.
+- **Disk usage.** PulseTen needs 257 to 273 MiB, about three quarters of
+  Prometheus TSDB's 351 MiB and about a seventh of SQLite's 1,802 MiB.
+- **Queries.** The queries read only the CPU measurement, and PulseTen answers
+  them about as fast as in `cpu-only`. On queries over 32 hosts or more it
+  answers about 2 to 11 times faster than Prometheus TSDB and 6 to 42 times
+  faster than SQLite; on single-host queries it takes 12 to 32 ms, behind
+  both.
 
 ## Setup
 
@@ -37,9 +59,9 @@ budget.
 
 | Engine | Version | Interface | Layout |
 | --- | --- | --- | --- |
-| PulseTen | `main` branch at `6b3d827`, DuckDB v2.0.1 | C API, and Go bindings with `WriteFloat64` | Default options |
+| PulseTen | `main` branch at `1536b6c`, DuckDB v2.0.1 | C API, and Go bindings with `WriteFloat64` | Default options, one time-series table per measurement |
 | Prometheus TSDB | v0.316.0 | Go library with its PromQL engine | 2-hour head blocks, compacted up to 24 hours |
-| SQLite | 3.54.1, through `mattn/go-sqlite3` v1.14.53 | Go `database/sql` with prepared statements | One `WITHOUT ROWID` table keyed by `(hostname, time)`, and an index on `time` |
+| SQLite | 3.54.1, through `mattn/go-sqlite3` v1.14.53 | Go `database/sql` with prepared statements | One `WITHOUT ROWID` table per measurement keyed by `(hostname, time)`, and an index on `time` |
 
 PulseTen runs twice, through its C API and through its Go bindings, so that it
 also meets the two Go engines on their own terms. The Go bindings write through
@@ -70,8 +92,8 @@ The machine has four cores in two pairs, each pair sharing an L2 cache. The
 benchmark runs under `taskset -c 2,3`. Everything else is moved to cores 0 and
 1: systemd limits `system.slice`, `init.scope` and `user@1000.service` to them,
 `irqbalance` is stopped, and every interrupt that can move is routed to them.
-While the benchmark runs, other processes use about 0.03 of a core on cores 2
-and 3.
+While the benchmark runs, other processes, the harness included, use about
+0.04 of a core on cores 2 and 3.
 
 Each engine gets two threads: `GOMAXPROCS=2`, two DuckDB threads for PulseTen
 and `PRAGMA threads = 2` for SQLite. Each engine also gets 1 GiB for its own
@@ -80,11 +102,20 @@ cache, and the Go heap limit.
 
 ### Data
 
-`tsbs_generate_data --use-case=cpu-only --seed=123`, 3 days from 2016-01-01
-UTC at a 10-second interval: 2,592,000 rows and 25,920,000 values. Each row
-carries ten tags, `hostname`, `region`, `datacenter`, `rack`, `os`, `arch`,
-`team`, `service`, `service_version` and `service_environment`, and ten fields,
-`usage_user` to `usage_guest_nice`.
+Both use cases come from `tsbs_generate_data --seed=123`, starting at
+2016-01-01 UTC at a 10-second interval. Every row carries ten tags,
+`hostname`, `region`, `datacenter`, `rack`, `os`, `arch`, `team`, `service`,
+`service_version` and `service_environment`.
+
+| Use case | Duration | Measurements | Fields per host and interval | Rows | Values |
+| --- | --- | --- | --- | --- | --- |
+| `cpu-only` | 3 days | 1 | 10 | 2,592,000 | 25,920,000 |
+| `devops` | 1 day | 9 | 101 | 7,776,000 | 87,264,000 |
+
+In `devops`, some measurements carry tags of their own: `disk` has `path` and
+`fstype`, `diskio` has `serial`, `net` has `interface`, and `nginx` and
+`redis` have `port` and `server`. Each engine stores them as further string
+tags or labels.
 
 Every engine stores the fields as 64-bit floats, the only type Prometheus
 stores. Every engine reads the same pre-generated file, mapped and faulted in
@@ -92,19 +123,22 @@ before timing.
 
 ### Ingestion
 
-Rows arrive in time order, 10,000 at a time. A batch is one write call, one
-Prometheus appender commit, or one SQLite transaction. Prometheus keeps each
-field of each host as a series of its own, so for it a batch holds 100,000
-samples. Building an engine's input from the data is timed.
+Rows arrive in time order, 10,000 at a time. In `devops` the rows of a batch
+are split by measurement. A batch is one write call per measurement for
+PulseTen, one Prometheus appender commit, or one SQLite transaction.
+Prometheus keeps each field of each host as a series of its own, so for it a
+`cpu-only` batch holds 100,000 samples. Building an engine's input from the
+data is timed.
 
 Throughput is measured from the first write until the last one returns.
 Prometheus compacts its head in the background while it ingests, as it does in
-service; because 3 days of data arrive within seconds, that compaction falls
+service; because days of data arrive within seconds, that compaction falls
 within the measured time instead of spreading over two-hour intervals.
 
 ### Queries
 
 `tsbs_generate_queries` with the same seed generates 20 queries of each type.
+Both use cases share the same 16 types, which read only the CPU measurement.
 
 | Query type | What it computes |
 | --- | --- |
@@ -140,7 +174,7 @@ and once timed. A query is timed until its result is drained and every numeric
 value read as a float.
 
 Every result is checked against the first PulseTen run by its value count and
-the sum of its values. All 6,000 results of the benchmark match.
+the sum of its values. All 6,000 results of each use case match.
 
 ### Runs
 
@@ -160,20 +194,20 @@ reports the median latency of the 20 queries of a type.
 | Toolchain | GCC 14.2.1, Go 1.27.4 |
 | PulseTen build | Release, DuckDB built for x86-64-v2 |
 
-The harness is `bench/tsbs/run.py`, run with `--scales 100 --threads 2
---runs 5 --modes page-cache`. The machine has too little memory for the
-1,000-host scale.
+The harness is `bench/tsbs/run.py`, run with `--use-case cpu-only` or
+`--use-case devops` and `--scales 100 --threads 2 --runs 5 --modes
+page-cache`. The machine has too little memory for the 1,000-host scale.
 
-## Results
+## Results: cpu-only
 
 ### Ingestion
 
 | Engine | Rows per second | Disk (MiB) | Peak RSS (MiB) |
 | --- | --- | --- | --- |
-| PulseTen (C) | 161,507 [157,548 – 162,633] | 70.0 [64.8 – 73.8] | 657 [641 – 669] |
-| PulseTen (Go) | 156,789 [156,111 – 160,373] | 71.3 [68.3 – 71.3] | 734 [723 – 746] |
-| Prometheus TSDB | 138,728 [137,857 – 139,652] | 37.8 [36.6 – 37.8] | 363 [361 – 365] |
-| SQLite | 23,729 [23,659 – 23,803] | 528 [528 – 528] | 843 [842 – 889] |
+| PulseTen (C) | 181,914 [133,328 – 184,016] | 49.0 [48.3 – 50.5] | 544 [529 – 585] |
+| PulseTen (Go) | 179,373 [149,557 – 181,669] | 48.8 [47.5 – 49.8] | 635 [620 – 665] |
+| Prometheus TSDB | 138,602 [137,482 – 144,967] | 37.8 [37.8 – 201] | 373 [368 – 387] |
+| SQLite | 23,805 [21,894 – 23,871] | 528 [528 – 528] | 849 [849 – 943] |
 
 ### Query latency
 
@@ -181,36 +215,79 @@ Milliseconds.
 
 | Query type | PulseTen (C) | PulseTen (Go) | Prometheus TSDB | SQLite |
 | --- | --- | --- | --- | --- |
-| `single-groupby-1-1-1` | 12.0 [11.7 – 12.1] | 11.8 [11.7 – 12.2] | 0.33 [0.33 – 0.35] | 0.83 [0.82 – 0.83] |
-| `single-groupby-1-1-12` | 19.6 [19.5 – 20.7] | 20.3 [20.2 – 21.5] | 1.72 [1.71 – 1.78] | 8.68 [8.62 – 8.71] |
-| `single-groupby-1-8-1` | 14.9 [14.6 – 15.3] | 15.0 [14.4 – 16.5] | 1.30 [1.29 – 1.33] | 3.72 [3.71 – 3.72] |
-| `single-groupby-5-1-1` | 14.8 [14.5 – 15.1] | 15.0 [14.8 – 15.1] | 1.02 [1.02 – 1.09] | 1.22 [1.22 – 1.23] |
-| `single-groupby-5-1-12` | 31.7 [31.3 – 33.5] | 34.3 [33.1 – 34.8] | 7.65 [7.63 – 7.68] | 13.1 [13.1 – 13.2] |
-| `single-groupby-5-8-1` | 18.1 [17.9 – 18.5] | 18.0 [17.7 – 18.6] | 5.67 [5.66 – 5.74] | 5.70 [5.69 – 5.71] |
-| `cpu-max-all-1` | 37.2 [36.6 – 37.3] | 37.2 [36.8 – 37.4] | 6.26 [6.24 – 6.28] | 7.15 [7.12 – 7.19] |
-| `cpu-max-all-8` | 48.3 [47.8 – 49.3] | 48.2 [47.0 – 48.8] | 51.5 [50.7 – 52.8] | 58.9 [58.6 – 64.4] |
-| `cpu-max-all-32-24` | 128 [125 – 129] | 128 [127 – 132] | 647 [645 – 647] | 776 [764 – 811] |
-| `double-groupby-1` | 55.7 [54.9 – 56.3] | 56.2 [55.8 – 56.8] | 109 [108 – 109] | 2,195 [2,180 – 2,248] |
-| `double-groupby-5` | 76.1 [75.5 – 76.2] | 77.6 [76.3 – 78.4] | 545 [542 – 548] | 2,601 [2,523 – 2,625] |
-| `double-groupby-all` | 102 [102 – 103] | 106 [105 – 107] | 1,087 [1,086 – 1,093] | 2,957 [2,874 – 2,996] |
-| `high-cpu-1` | 26.6 [26.1 – 26.7] | 29.3 [27.7 – 30.0] | — | 9.73 [9.65 – 9.80] |
-| `high-cpu-all` | 111 [108 – 113] | 283 [281 – 289] | — | 1,810 [1,789 – 1,834] |
-| `groupby-orderby-limit` | 98.3 [92.3 – 99.4] | 98.6 [97.6 – 99.2] | — | 3,472 [3,463 – 3,517] |
-| `lastpoint` | 59.9 [58.4 – 61.5] | 60.7 [59.4 – 62.4] | — | 969 [967 – 973] |
+| `single-groupby-1-1-1` | 11.7 [11.5 – 11.7] | 11.8 [11.6 – 12.0] | 0.33 [0.33 – 0.34] | 0.84 [0.83 – 0.84] |
+| `single-groupby-1-1-12` | 19.6 [19.3 – 19.7] | 19.9 [19.7 – 20.0] | 1.73 [1.51 – 1.74] | 8.96 [8.95 – 9.05] |
+| `single-groupby-1-8-1` | 14.4 [14.2 – 14.9] | 14.5 [14.3 – 15.1] | 1.30 [1.29 – 1.35] | 3.71 [3.70 – 3.73] |
+| `single-groupby-5-1-1` | 14.1 [13.9 – 14.1] | 14.2 [14.0 – 14.5] | 1.04 [1.02 – 1.09] | 1.23 [1.21 – 1.25] |
+| `single-groupby-5-1-12` | 31.0 [31.0 – 31.6] | 32.7 [32.6 – 33.1] | 7.74 [6.65 – 7.79] | 13.4 [13.4 – 13.4] |
+| `single-groupby-5-8-1` | 17.1 [16.9 – 17.6] | 17.3 [17.1 – 18.1] | 5.73 [5.71 – 5.98] | 5.71 [5.69 – 5.73] |
+| `cpu-max-all-1` | 35.1 [34.5 – 35.3] | 35.0 [34.8 – 35.3] | 6.30 [6.27 – 6.66] | 7.22 [7.18 – 7.27] |
+| `cpu-max-all-8` | 45.0 [44.5 – 45.4] | 44.8 [44.0 – 45.8] | 53.8 [46.8 – 54.6] | 58.7 [58.7 – 59.4] |
+| `cpu-max-all-32-24` | 129 [128 – 130] | 129 [129 – 129] | 662 [661 – 663] | 762 [761 – 768] |
+| `double-groupby-1` | 52.8 [52.5 – 53.0] | 53.9 [53.5 – 54.5] | 110 [91.7 – 111] | 2,203 [2,193 – 2,211] |
+| `double-groupby-5` | 73.2 [73.1 – 73.3] | 75.8 [75.7 – 75.9] | 552 [458 – 552] | 2,560 [2,553 – 2,565] |
+| `double-groupby-all` | 99.1 [98.2 – 99.3] | 103 [103 – 104] | 1,107 [916 – 1,111] | 2,846 [2,833 – 2,890] |
+| `high-cpu-1` | 25.5 [25.3 – 26.0] | 28.7 [28.2 – 29.6] | — | 9.72 [9.67 – 9.84] |
+| `high-cpu-all` | 110 [109 – 111] | 267 [267 – 268] | — | 1,784 [1,780 – 1,837] |
+| `groupby-orderby-limit` | 93.3 [92.9 – 93.4] | 93.5 [93.1 – 94.0] | — | 3,393 [3,386 – 3,439] |
+| `lastpoint` | 64.0 [62.8 – 64.3] | 65.2 [64.5 – 65.6] | — | 938 [938 – 939] |
 
-### CPU usage
+## Results: devops
+
+![TSBS devops ingestion, disk usage and query latency at 100 hosts on two cores of an Intel Celeron J1900](assets/benchmark-tsbs-devops.svg)
+
+### Ingestion
+
+| Engine | Rows per second | Disk (MiB) | Peak RSS (MiB) |
+| --- | --- | --- | --- |
+| PulseTen (C) | 155,327 [151,431 – 155,610] | 257 [251 – 259] | 1,452 [1,375 – 1,465] |
+| PulseTen (Go) | 147,943 [146,487 – 149,491] | 273 [258 – 279] | 1,518 [1,466 – 1,582] |
+| Prometheus TSDB | 149,601 [148,792 – 152,524] | 351 [166 – 351] | 1,087 [1,062 – 1,120] |
+| SQLite | 8,729 [8,577 – 9,232] | 1,802 [1,802 – 1,802] | 1,899 [1,899 – 1,901] |
+
+### Query latency
+
+Milliseconds. SQLite's database is larger than the memory left for the page
+cache: 65% to 89% of its pages were missing from the page cache while it
+answered queries, so its latencies include disk reads.
+
+| Query type | PulseTen (C) | PulseTen (Go) | Prometheus TSDB | SQLite |
+| --- | --- | --- | --- | --- |
+| `single-groupby-1-1-1` | 11.6 [11.5 – 11.8] | 11.9 [11.7 – 12.1] | 0.33 [0.33 – 0.34] | 0.86 [0.85 – 0.86] |
+| `single-groupby-1-1-12` | 19.3 [19.3 – 19.6] | 19.6 [19.4 – 20.0] | 1.79 [1.74 – 1.81] | 9.15 [9.10 – 9.21] |
+| `single-groupby-1-8-1` | 14.4 [14.3 – 14.7] | 14.2 [14.1 – 14.7] | 1.28 [1.28 – 1.32] | 3.84 [3.81 – 3.86] |
+| `single-groupby-5-1-1` | 14.1 [13.9 – 14.1] | 13.9 [13.9 – 14.0] | 1.02 [1.00 – 1.06] | 1.24 [1.24 – 1.25] |
+| `single-groupby-5-1-12` | 31.0 [30.6 – 31.4] | 32.2 [32.1 – 33.1] | 7.92 [7.88 – 8.01] | 13.6 [13.6 – 13.7] |
+| `single-groupby-5-8-1` | 17.1 [16.7 – 17.8] | 17.5 [17.0 – 18.5] | 5.63 [5.59 – 5.67] | 5.81 [5.81 – 5.83] |
+| `cpu-max-all-1` | 34.7 [34.5 – 34.9] | 35.0 [34.6 – 35.6] | 7.70 [6.96 – 7.74] | 7.36 [7.29 – 7.40] |
+| `cpu-max-all-8` | 45.2 [44.7 – 45.4] | 45.0 [44.9 – 45.2] | 57.5 [57.5 – 57.7] | 59.8 [59.5 – 60.3] |
+| `cpu-max-all-32-24` | 124 [123 – 124] | 124 [123 – 124] | 677 [659 – 679] | 826 [820 – 826] |
+| `double-groupby-1` | 52.6 [52.4 – 52.6] | 53.6 [53.1 – 54.3] | 110 [110 – 111] | 2,194 [2,175 – 2,237] |
+| `double-groupby-5` | 72.7 [72.0 – 73.1] | 74.7 [74.0 – 75.8] | 555 [553 – 557] | 2,598 [2,545 – 2,611] |
+| `double-groupby-all` | 98.8 [97.6 – 99.0] | 102 [101 – 104] | 1,110 [1,106 – 1,114] | 2,954 [2,829 – 2,976] |
+| `high-cpu-1` | 23.8 [23.8 – 24.4] | 27.0 [26.3 – 27.5] | — | 9.85 [9.82 – 10.7] |
+| `high-cpu-all` | 118 [117 – 118] | 297 [296 – 298] | — | 1,930 [1,927 – 1,957] |
+| `groupby-orderby-limit` | 38.0 [37.7 – 38.3] | 37.9 [37.5 – 38.5] | — | 1,137 [1,121 – 1,139] |
+| `lastpoint` | 29.3 [28.9 – 29.6] | 30.2 [29.9 – 31.8] | — | 317 [317 – 318] |
+
+## CPU usage
 
 A sampler on core 0 reads the CPU time of each engine process every 0.5
 seconds. The table gives the median of the 5 runs, in cores.
 
-| Engine | Ingestion | Share of ingestion on both cores | Queries |
-| --- | --- | --- | --- |
-| PulseTen (C) | 1.60 | 34% | 1.67 |
-| PulseTen (Go) | 1.61 | 39% | 1.55 |
-| Prometheus TSDB | 1.39 | 0% | 1.00 |
-| SQLite | 0.91 | 0% | 0.99 |
+| Engine | Use case | Ingestion | Share of ingestion on both cores | Queries |
+| --- | --- | --- | --- | --- |
+| PulseTen (C) | `cpu-only` | 1.72 | 39% | 1.71 |
+| PulseTen (C) | `devops` | 1.69 | 45% | 1.68 |
+| PulseTen (Go) | `cpu-only` | 1.78 | 46% | 1.60 |
+| PulseTen (Go) | `devops` | 1.72 | 46% | 1.56 |
+| Prometheus TSDB | `cpu-only` | 1.38 | 0% | 1.00 |
+| Prometheus TSDB | `devops` | 1.30 | 16% | 1.00 |
+| SQLite | `cpu-only` | 0.90 | 0% | 0.99 |
+| SQLite | `devops` | 0.48 | 0% | 0.97 |
 
-No engine keeps both cores busy: each writes from one thread and runs its
-queries one at a time. PulseTen spends the second core on its background flush
-and on DuckDB's parallel scans, Prometheus on compaction and garbage collection
-while it ingests, and a PromQL query and SQLite run on one thread.
+No engine keeps both cores busy all the time: each writes from one thread and
+runs its queries one at a time. PulseTen spends the second core on its
+background flush and on DuckDB's parallel scans, Prometheus on compaction and
+garbage collection while it ingests, and a PromQL query and SQLite run on one
+thread.

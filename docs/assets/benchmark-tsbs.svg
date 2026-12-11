@@ -23,26 +23,26 @@
 <line x1="110.0" y1="100.0" x2="110.0" y2="330.0" stroke="#000000" stroke-width="1.0"/>
 <line x1="110.0" y1="330.0" x2="440.0" y2="330.0" stroke="#000000" stroke-width="1.0"/>
 <text x="60.0" y="215.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000" transform="rotate(-90 60.0 215.0)">rows per second</text>
-<rect x="147.9" y="144.3" width="56.1" height="185.7" fill="#1f5fbf"/>
-<line x1="176.0" y1="148.8" x2="176.0" y2="143.0" stroke="#000000" stroke-width="0.8"/>
-<line x1="173.0" y1="148.8" x2="179.0" y2="148.8" stroke="#000000" stroke-width="0.8"/>
-<line x1="173.0" y1="143.0" x2="179.0" y2="143.0" stroke="#000000" stroke-width="0.8"/>
-<text x="176.0" y="139.0" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">162k</text>
-<rect x="213.9" y="149.7" width="56.1" height="180.3" fill="#6f9be0"/>
-<line x1="242.0" y1="150.5" x2="242.0" y2="145.6" stroke="#000000" stroke-width="0.8"/>
-<line x1="239.0" y1="150.5" x2="245.0" y2="150.5" stroke="#000000" stroke-width="0.8"/>
-<line x1="239.0" y1="145.6" x2="245.0" y2="145.6" stroke="#000000" stroke-width="0.8"/>
-<text x="242.0" y="141.6" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">157k</text>
-<rect x="279.9" y="170.5" width="56.1" height="159.5" fill="#d98c3a"/>
-<line x1="308.0" y1="171.5" x2="308.0" y2="169.4" stroke="#000000" stroke-width="0.8"/>
-<line x1="305.0" y1="171.5" x2="311.0" y2="171.5" stroke="#000000" stroke-width="0.8"/>
-<line x1="305.0" y1="169.4" x2="311.0" y2="169.4" stroke="#000000" stroke-width="0.8"/>
-<text x="308.0" y="165.4" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">139k</text>
-<rect x="345.9" y="302.7" width="56.1" height="27.3" fill="#4f9a6a"/>
-<line x1="374.0" y1="302.8" x2="374.0" y2="302.6" stroke="#000000" stroke-width="0.8"/>
-<line x1="371.0" y1="302.8" x2="377.0" y2="302.8" stroke="#000000" stroke-width="0.8"/>
-<line x1="371.0" y1="302.6" x2="377.0" y2="302.6" stroke="#000000" stroke-width="0.8"/>
-<text x="374.0" y="298.6" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">24k</text>
+<rect x="147.9" y="120.8" width="56.1" height="209.2" fill="#1f5fbf"/>
+<line x1="176.0" y1="176.7" x2="176.0" y2="118.4" stroke="#000000" stroke-width="0.8"/>
+<line x1="173.0" y1="176.7" x2="179.0" y2="176.7" stroke="#000000" stroke-width="0.8"/>
+<line x1="173.0" y1="118.4" x2="179.0" y2="118.4" stroke="#000000" stroke-width="0.8"/>
+<text x="176.0" y="114.4" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">182k</text>
+<rect x="213.9" y="123.7" width="56.1" height="206.3" fill="#6f9be0"/>
+<line x1="242.0" y1="158.0" x2="242.0" y2="121.1" stroke="#000000" stroke-width="0.8"/>
+<line x1="239.0" y1="158.0" x2="245.0" y2="158.0" stroke="#000000" stroke-width="0.8"/>
+<line x1="239.0" y1="121.1" x2="245.0" y2="121.1" stroke="#000000" stroke-width="0.8"/>
+<text x="242.0" y="117.1" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">179k</text>
+<rect x="279.9" y="170.6" width="56.1" height="159.4" fill="#d98c3a"/>
+<line x1="308.0" y1="171.9" x2="308.0" y2="163.3" stroke="#000000" stroke-width="0.8"/>
+<line x1="305.0" y1="171.9" x2="311.0" y2="171.9" stroke="#000000" stroke-width="0.8"/>
+<line x1="305.0" y1="163.3" x2="311.0" y2="163.3" stroke="#000000" stroke-width="0.8"/>
+<text x="308.0" y="159.3" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">139k</text>
+<rect x="345.9" y="302.6" width="56.1" height="27.4" fill="#4f9a6a"/>
+<line x1="374.0" y1="304.8" x2="374.0" y2="302.5" stroke="#000000" stroke-width="0.8"/>
+<line x1="371.0" y1="304.8" x2="377.0" y2="304.8" stroke="#000000" stroke-width="0.8"/>
+<line x1="371.0" y1="302.5" x2="377.0" y2="302.5" stroke="#000000" stroke-width="0.8"/>
+<text x="374.0" y="298.5" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">24k</text>
 <text x="775.0" y="84.0" font-size="11" text-anchor="middle" dominant-baseline="middle" font-weight="bold" fill="#000000">Disk usage (lower is better)</text>
 <line x1="606.0" y1="330.0" x2="610.0" y2="330.0" stroke="#000000" stroke-width="1.0"/>
 <text x="603.0" y="330.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">10<tspan dy="-5" font-size="8">1</tspan></text>
@@ -53,21 +53,21 @@
 <line x1="610.0" y1="100.0" x2="610.0" y2="330.0" stroke="#000000" stroke-width="1.0"/>
 <line x1="610.0" y1="330.0" x2="940.0" y2="330.0" stroke="#000000" stroke-width="1.0"/>
 <text x="560.0" y="215.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000" transform="rotate(-90 560.0 215.0)">MiB (log scale)</text>
-<rect x="648.0" y="232.8" width="56.1" height="97.2" fill="#1f5fbf"/>
-<line x1="676.0" y1="236.7" x2="676.0" y2="230.2" stroke="#000000" stroke-width="0.8"/>
-<line x1="673.0" y1="236.7" x2="679.0" y2="236.7" stroke="#000000" stroke-width="0.8"/>
-<line x1="673.0" y1="230.2" x2="679.0" y2="230.2" stroke="#000000" stroke-width="0.8"/>
-<text x="676.0" y="226.2" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">70</text>
-<rect x="714.0" y="231.9" width="56.1" height="98.1" fill="#6f9be0"/>
-<line x1="742.0" y1="234.1" x2="742.0" y2="231.9" stroke="#000000" stroke-width="0.8"/>
-<line x1="739.0" y1="234.1" x2="745.0" y2="234.1" stroke="#000000" stroke-width="0.8"/>
-<line x1="739.0" y1="231.9" x2="745.0" y2="231.9" stroke="#000000" stroke-width="0.8"/>
-<text x="742.0" y="227.9" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">71</text>
+<rect x="648.0" y="250.6" width="56.1" height="79.4" fill="#1f5fbf"/>
+<line x1="676.0" y1="251.4" x2="676.0" y2="249.1" stroke="#000000" stroke-width="0.8"/>
+<line x1="673.0" y1="251.4" x2="679.0" y2="251.4" stroke="#000000" stroke-width="0.8"/>
+<line x1="673.0" y1="249.1" x2="679.0" y2="249.1" stroke="#000000" stroke-width="0.8"/>
+<text x="676.0" y="245.1" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">49</text>
+<rect x="714.0" y="250.9" width="56.1" height="79.1" fill="#6f9be0"/>
+<line x1="742.0" y1="252.2" x2="742.0" y2="249.9" stroke="#000000" stroke-width="0.8"/>
+<line x1="739.0" y1="252.2" x2="745.0" y2="252.2" stroke="#000000" stroke-width="0.8"/>
+<line x1="739.0" y1="249.9" x2="745.0" y2="249.9" stroke="#000000" stroke-width="0.8"/>
+<text x="742.0" y="245.9" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">49</text>
 <rect x="780.0" y="263.6" width="56.1" height="66.4" fill="#d98c3a"/>
-<line x1="808.0" y1="265.2" x2="808.0" y2="263.6" stroke="#000000" stroke-width="0.8"/>
-<line x1="805.0" y1="265.2" x2="811.0" y2="265.2" stroke="#000000" stroke-width="0.8"/>
+<line x1="808.0" y1="263.6" x2="808.0" y2="180.1" stroke="#000000" stroke-width="0.8"/>
 <line x1="805.0" y1="263.6" x2="811.0" y2="263.6" stroke="#000000" stroke-width="0.8"/>
-<text x="808.0" y="259.6" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">38</text>
+<line x1="805.0" y1="180.1" x2="811.0" y2="180.1" stroke="#000000" stroke-width="0.8"/>
+<text x="808.0" y="176.1" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">38</text>
 <rect x="846.0" y="131.9" width="56.1" height="198.1" fill="#4f9a6a"/>
 <line x1="874.0" y1="131.9" x2="874.0" y2="131.9" stroke="#000000" stroke-width="0.8"/>
 <line x1="871.0" y1="131.9" x2="877.0" y2="131.9" stroke="#000000" stroke-width="0.8"/>
@@ -99,158 +99,158 @@
 <text x="570.0" y="1292.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">median latency, ms (log scale)</text>
 <line x1="196.0" y1="446.0" x2="200.0" y2="446.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="446.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-1-1-1</text>
-<rect x="200.0" y="424.5" width="307.8" height="10.0" fill="#1f5fbf"/>
-<text x="511.8" y="429.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">12</text>
-<rect x="200.0" y="435.5" width="306.9" height="10.0" fill="#6f9be0"/>
-<text x="510.9" y="440.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">12</text>
-<rect x="200.0" y="446.5" width="76.3" height="10.0" fill="#d98c3a"/>
-<text x="280.3" y="451.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">0.33</text>
-<rect x="200.0" y="457.5" width="135.9" height="10.0" fill="#4f9a6a"/>
-<text x="339.9" y="462.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">0.83</text>
+<rect x="200.0" y="424.5" width="306.0" height="10.0" fill="#1f5fbf"/>
+<text x="510.0" y="429.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">12</text>
+<rect x="200.0" y="435.5" width="306.4" height="10.0" fill="#6f9be0"/>
+<text x="510.4" y="440.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">12</text>
+<rect x="200.0" y="446.5" width="76.9" height="10.0" fill="#d98c3a"/>
+<text x="280.9" y="451.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">0.33</text>
+<rect x="200.0" y="457.5" width="137.0" height="10.0" fill="#4f9a6a"/>
+<text x="341.0" y="462.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">0.84</text>
 <line x1="196.0" y1="498.0" x2="200.0" y2="498.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="498.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-1-1-12</text>
-<rect x="200.0" y="476.5" width="339.4" height="10.0" fill="#1f5fbf"/>
-<text x="543.4" y="481.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">20</text>
-<rect x="200.0" y="487.5" width="341.7" height="10.0" fill="#6f9be0"/>
-<text x="545.7" y="492.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">20</text>
-<rect x="200.0" y="498.5" width="182.9" height="10.0" fill="#d98c3a"/>
-<text x="386.9" y="503.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.7</text>
-<rect x="200.0" y="509.5" width="286.9" height="10.0" fill="#4f9a6a"/>
-<text x="490.9" y="514.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">8.7</text>
+<rect x="200.0" y="476.5" width="339.1" height="10.0" fill="#1f5fbf"/>
+<text x="543.1" y="481.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">20</text>
+<rect x="200.0" y="487.5" width="340.2" height="10.0" fill="#6f9be0"/>
+<text x="544.2" y="492.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">20</text>
+<rect x="200.0" y="498.5" width="183.3" height="10.0" fill="#d98c3a"/>
+<text x="387.3" y="503.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.7</text>
+<rect x="200.0" y="509.5" width="288.9" height="10.0" fill="#4f9a6a"/>
+<text x="492.9" y="514.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">9.0</text>
 <line x1="196.0" y1="550.0" x2="200.0" y2="550.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="550.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-1-8-1</text>
-<rect x="200.0" y="528.5" width="321.5" height="10.0" fill="#1f5fbf"/>
-<text x="525.5" y="533.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">15</text>
-<rect x="200.0" y="539.5" width="322.1" height="10.0" fill="#6f9be0"/>
-<text x="526.1" y="544.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">15</text>
-<rect x="200.0" y="550.5" width="164.7" height="10.0" fill="#d98c3a"/>
-<text x="368.7" y="555.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.3</text>
-<rect x="200.0" y="561.5" width="232.4" height="10.0" fill="#4f9a6a"/>
-<text x="436.4" y="566.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">3.7</text>
+<rect x="200.0" y="528.5" width="319.5" height="10.0" fill="#1f5fbf"/>
+<text x="523.5" y="533.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">14</text>
+<rect x="200.0" y="539.5" width="319.8" height="10.0" fill="#6f9be0"/>
+<text x="523.8" y="544.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">14</text>
+<rect x="200.0" y="550.5" width="165.0" height="10.0" fill="#d98c3a"/>
+<text x="369.0" y="555.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.3</text>
+<rect x="200.0" y="561.5" width="232.3" height="10.0" fill="#4f9a6a"/>
+<text x="436.3" y="566.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">3.7</text>
 <line x1="196.0" y1="602.0" x2="200.0" y2="602.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="602.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-5-1-1</text>
-<rect x="200.0" y="580.5" width="321.4" height="10.0" fill="#1f5fbf"/>
-<text x="525.4" y="585.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">15</text>
-<rect x="200.0" y="591.5" width="322.0" height="10.0" fill="#6f9be0"/>
-<text x="526.0" y="596.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">15</text>
-<rect x="200.0" y="602.5" width="149.1" height="10.0" fill="#d98c3a"/>
-<text x="353.1" y="607.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.0</text>
-<rect x="200.0" y="613.5" width="160.9" height="10.0" fill="#4f9a6a"/>
-<text x="364.9" y="618.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.2</text>
+<rect x="200.0" y="580.5" width="318.1" height="10.0" fill="#1f5fbf"/>
+<text x="522.1" y="585.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">14</text>
+<rect x="200.0" y="591.5" width="318.4" height="10.0" fill="#6f9be0"/>
+<text x="522.4" y="596.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">14</text>
+<rect x="200.0" y="602.5" width="150.4" height="10.0" fill="#d98c3a"/>
+<text x="354.4" y="607.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.0</text>
+<rect x="200.0" y="613.5" width="161.2" height="10.0" fill="#4f9a6a"/>
+<text x="365.2" y="618.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1.2</text>
 <line x1="196.0" y1="654.0" x2="200.0" y2="654.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="654.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-5-1-12</text>
-<rect x="200.0" y="632.5" width="370.2" height="10.0" fill="#1f5fbf"/>
-<text x="574.2" y="637.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">32</text>
-<rect x="200.0" y="643.5" width="375.2" height="10.0" fill="#6f9be0"/>
-<text x="579.2" y="648.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">34</text>
-<rect x="200.0" y="654.5" width="278.8" height="10.0" fill="#d98c3a"/>
-<text x="482.8" y="659.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">7.6</text>
-<rect x="200.0" y="665.5" width="313.5" height="10.0" fill="#4f9a6a"/>
-<text x="517.5" y="670.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">13</text>
+<rect x="200.0" y="632.5" width="368.8" height="10.0" fill="#1f5fbf"/>
+<text x="572.8" y="637.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">31</text>
+<rect x="200.0" y="643.5" width="372.1" height="10.0" fill="#6f9be0"/>
+<text x="576.1" y="648.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">33</text>
+<rect x="200.0" y="654.5" width="279.6" height="10.0" fill="#d98c3a"/>
+<text x="483.6" y="659.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">7.7</text>
+<rect x="200.0" y="665.5" width="314.7" height="10.0" fill="#4f9a6a"/>
+<text x="518.7" y="670.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">13</text>
 <line x1="196.0" y1="706.0" x2="200.0" y2="706.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="706.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">single-groupby-5-8-1</text>
-<rect x="200.0" y="684.5" width="334.0" height="10.0" fill="#1f5fbf"/>
-<text x="538.0" y="689.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">18</text>
-<rect x="200.0" y="695.5" width="333.7" height="10.0" fill="#6f9be0"/>
-<text x="537.7" y="700.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">18</text>
-<rect x="200.0" y="706.5" width="259.5" height="10.0" fill="#d98c3a"/>
-<text x="463.5" y="711.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">5.7</text>
-<rect x="200.0" y="717.5" width="259.8" height="10.0" fill="#4f9a6a"/>
-<text x="463.8" y="722.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">5.7</text>
+<rect x="200.0" y="684.5" width="330.6" height="10.0" fill="#1f5fbf"/>
+<text x="534.6" y="689.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">17</text>
+<rect x="200.0" y="695.5" width="331.2" height="10.0" fill="#6f9be0"/>
+<text x="535.2" y="700.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">17</text>
+<rect x="200.0" y="706.5" width="260.2" height="10.0" fill="#d98c3a"/>
+<text x="464.2" y="711.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">5.7</text>
+<rect x="200.0" y="717.5" width="260.0" height="10.0" fill="#4f9a6a"/>
+<text x="464.0" y="722.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">5.7</text>
 <line x1="196.0" y1="758.0" x2="200.0" y2="758.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="758.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">cpu-max-all-1</text>
-<rect x="200.0" y="736.5" width="380.5" height="10.0" fill="#1f5fbf"/>
-<text x="584.5" y="741.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">37</text>
-<rect x="200.0" y="747.5" width="380.5" height="10.0" fill="#6f9be0"/>
-<text x="584.5" y="752.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">37</text>
-<rect x="200.0" y="758.5" width="265.9" height="10.0" fill="#d98c3a"/>
-<text x="469.9" y="763.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">6.3</text>
-<rect x="200.0" y="769.5" width="274.4" height="10.0" fill="#4f9a6a"/>
-<text x="478.4" y="774.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">7.1</text>
+<rect x="200.0" y="736.5" width="376.7" height="10.0" fill="#1f5fbf"/>
+<text x="580.7" y="741.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">35</text>
+<rect x="200.0" y="747.5" width="376.6" height="10.0" fill="#6f9be0"/>
+<text x="580.6" y="752.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">35</text>
+<rect x="200.0" y="758.5" width="266.3" height="10.0" fill="#d98c3a"/>
+<text x="470.3" y="763.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">6.3</text>
+<rect x="200.0" y="769.5" width="275.1" height="10.0" fill="#4f9a6a"/>
+<text x="479.1" y="774.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">7.2</text>
 <line x1="196.0" y1="810.0" x2="200.0" y2="810.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="810.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">cpu-max-all-8</text>
-<rect x="200.0" y="788.5" width="397.2" height="10.0" fill="#1f5fbf"/>
-<text x="601.2" y="793.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">48</text>
-<rect x="200.0" y="799.5" width="397.1" height="10.0" fill="#6f9be0"/>
-<text x="601.1" y="804.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">48</text>
-<rect x="200.0" y="810.5" width="401.4" height="10.0" fill="#d98c3a"/>
-<text x="605.4" y="815.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">52</text>
-<rect x="200.0" y="821.5" width="409.9" height="10.0" fill="#4f9a6a"/>
-<text x="613.9" y="826.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">59</text>
+<rect x="200.0" y="788.5" width="392.7" height="10.0" fill="#1f5fbf"/>
+<text x="596.7" y="793.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">45</text>
+<rect x="200.0" y="799.5" width="392.4" height="10.0" fill="#6f9be0"/>
+<text x="596.4" y="804.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">45</text>
+<rect x="200.0" y="810.5" width="404.1" height="10.0" fill="#d98c3a"/>
+<text x="608.1" y="815.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">54</text>
+<rect x="200.0" y="821.5" width="409.7" height="10.0" fill="#4f9a6a"/>
+<text x="613.7" y="826.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">59</text>
 <line x1="196.0" y1="862.0" x2="200.0" y2="862.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="862.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">cpu-max-all-32-24</text>
-<rect x="200.0" y="840.5" width="460.1" height="10.0" fill="#1f5fbf"/>
-<text x="664.1" y="845.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">128</text>
-<rect x="200.0" y="851.5" width="459.8" height="10.0" fill="#6f9be0"/>
-<text x="663.8" y="856.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">128</text>
-<rect x="200.0" y="862.5" width="564.0" height="10.0" fill="#d98c3a"/>
-<text x="768.0" y="867.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">647</text>
-<rect x="200.0" y="873.5" width="575.7" height="10.0" fill="#4f9a6a"/>
-<text x="779.7" y="878.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">776</text>
+<rect x="200.0" y="840.5" width="460.3" height="10.0" fill="#1f5fbf"/>
+<text x="664.3" y="845.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">129</text>
+<rect x="200.0" y="851.5" width="460.4" height="10.0" fill="#6f9be0"/>
+<text x="664.4" y="856.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">129</text>
+<rect x="200.0" y="862.5" width="565.5" height="10.0" fill="#d98c3a"/>
+<text x="769.5" y="867.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">662</text>
+<rect x="200.0" y="873.5" width="574.5" height="10.0" fill="#4f9a6a"/>
+<text x="778.5" y="878.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">762</text>
 <line x1="196.0" y1="914.0" x2="200.0" y2="914.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="914.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">double-groupby-1</text>
-<rect x="200.0" y="892.5" width="406.3" height="10.0" fill="#1f5fbf"/>
-<text x="610.3" y="897.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">56</text>
-<rect x="200.0" y="903.5" width="406.9" height="10.0" fill="#6f9be0"/>
-<text x="610.9" y="908.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">56</text>
-<rect x="200.0" y="914.5" width="449.4" height="10.0" fill="#d98c3a"/>
-<text x="653.4" y="919.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">109</text>
-<rect x="200.0" y="925.5" width="642.5" height="10.0" fill="#4f9a6a"/>
-<text x="846.5" y="930.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,195</text>
+<rect x="200.0" y="892.5" width="403.0" height="10.0" fill="#1f5fbf"/>
+<text x="607.0" y="897.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">53</text>
+<rect x="200.0" y="903.5" width="404.3" height="10.0" fill="#6f9be0"/>
+<text x="608.3" y="908.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">54</text>
+<rect x="200.0" y="914.5" width="450.2" height="10.0" fill="#d98c3a"/>
+<text x="654.2" y="919.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">110</text>
+<rect x="200.0" y="925.5" width="642.8" height="10.0" fill="#4f9a6a"/>
+<text x="846.8" y="930.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,203</text>
 <line x1="196.0" y1="966.0" x2="200.0" y2="966.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="966.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">double-groupby-5</text>
-<rect x="200.0" y="944.5" width="426.4" height="10.0" fill="#1f5fbf"/>
-<text x="630.4" y="949.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">76</text>
-<rect x="200.0" y="955.5" width="427.7" height="10.0" fill="#6f9be0"/>
-<text x="631.7" y="960.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">78</text>
-<rect x="200.0" y="966.5" width="553.0" height="10.0" fill="#d98c3a"/>
-<text x="757.0" y="971.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">545</text>
-<rect x="200.0" y="977.5" width="653.4" height="10.0" fill="#4f9a6a"/>
-<text x="857.4" y="982.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,601</text>
+<rect x="200.0" y="944.5" width="424.0" height="10.0" fill="#1f5fbf"/>
+<text x="628.0" y="949.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">73</text>
+<rect x="200.0" y="955.5" width="426.2" height="10.0" fill="#6f9be0"/>
+<text x="630.2" y="960.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">76</text>
+<rect x="200.0" y="966.5" width="553.8" height="10.0" fill="#d98c3a"/>
+<text x="757.8" y="971.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">552</text>
+<rect x="200.0" y="977.5" width="652.4" height="10.0" fill="#4f9a6a"/>
+<text x="856.4" y="982.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,560</text>
 <line x1="196.0" y1="1018.0" x2="200.0" y2="1018.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="1018.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">double-groupby-all</text>
-<rect x="200.0" y="996.5" width="445.5" height="10.0" fill="#1f5fbf"/>
-<text x="649.5" y="1001.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">102</text>
-<rect x="200.0" y="1007.5" width="447.8" height="10.0" fill="#6f9be0"/>
-<text x="651.8" y="1012.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">106</text>
-<rect x="200.0" y="1018.5" width="597.4" height="10.0" fill="#d98c3a"/>
-<text x="801.4" y="1023.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1,087</text>
-<rect x="200.0" y="1029.5" width="661.7" height="10.0" fill="#4f9a6a"/>
-<text x="865.7" y="1034.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,957</text>
+<rect x="200.0" y="996.5" width="443.4" height="10.0" fill="#1f5fbf"/>
+<text x="647.4" y="1001.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">99</text>
+<rect x="200.0" y="1007.5" width="446.0" height="10.0" fill="#6f9be0"/>
+<text x="650.0" y="1012.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">103</text>
+<rect x="200.0" y="1018.5" width="598.5" height="10.0" fill="#d98c3a"/>
+<text x="802.5" y="1023.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1,107</text>
+<rect x="200.0" y="1029.5" width="659.2" height="10.0" fill="#4f9a6a"/>
+<text x="863.2" y="1034.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">2,846</text>
 <line x1="196.0" y1="1070.0" x2="200.0" y2="1070.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="1070.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">high-cpu-1</text>
-<rect x="200.0" y="1048.5" width="359.0" height="10.0" fill="#1f5fbf"/>
-<text x="563.0" y="1053.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">27</text>
-<rect x="200.0" y="1059.5" width="365.1" height="10.0" fill="#6f9be0"/>
-<text x="569.1" y="1064.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">29</text>
+<rect x="200.0" y="1048.5" width="356.3" height="10.0" fill="#1f5fbf"/>
+<text x="560.3" y="1053.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">26</text>
+<rect x="200.0" y="1059.5" width="363.7" height="10.0" fill="#6f9be0"/>
+<text x="567.7" y="1064.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">29</text>
 <text x="206.0" y="1075.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#777777">not supported</text>
-<rect x="200.0" y="1081.5" width="294.2" height="10.0" fill="#4f9a6a"/>
-<text x="498.2" y="1086.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">9.7</text>
+<rect x="200.0" y="1081.5" width="294.1" height="10.0" fill="#4f9a6a"/>
+<text x="498.1" y="1086.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">9.7</text>
 <line x1="196.0" y1="1122.0" x2="200.0" y2="1122.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="1122.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">high-cpu-all</text>
-<rect x="200.0" y="1100.5" width="450.5" height="10.0" fill="#1f5fbf"/>
-<text x="654.5" y="1105.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">111</text>
-<rect x="200.0" y="1111.5" width="510.8" height="10.0" fill="#6f9be0"/>
-<text x="714.8" y="1116.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">283</text>
+<rect x="200.0" y="1100.5" width="449.9" height="10.0" fill="#1f5fbf"/>
+<text x="653.9" y="1105.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">110</text>
+<rect x="200.0" y="1111.5" width="507.2" height="10.0" fill="#6f9be0"/>
+<text x="711.2" y="1116.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">267</text>
 <text x="206.0" y="1127.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#777777">not supported</text>
-<rect x="200.0" y="1133.5" width="630.2" height="10.0" fill="#4f9a6a"/>
-<text x="834.2" y="1138.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1,810</text>
+<rect x="200.0" y="1133.5" width="629.2" height="10.0" fill="#4f9a6a"/>
+<text x="833.2" y="1138.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">1,784</text>
 <line x1="196.0" y1="1174.0" x2="200.0" y2="1174.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="1174.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">groupby-orderby-limit</text>
-<rect x="200.0" y="1152.5" width="442.9" height="10.0" fill="#1f5fbf"/>
-<text x="646.9" y="1157.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">98</text>
-<rect x="200.0" y="1163.5" width="443.1" height="10.0" fill="#6f9be0"/>
-<text x="647.1" y="1168.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">99</text>
+<rect x="200.0" y="1152.5" width="439.5" height="10.0" fill="#1f5fbf"/>
+<text x="643.5" y="1157.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">93</text>
+<rect x="200.0" y="1163.5" width="439.7" height="10.0" fill="#6f9be0"/>
+<text x="643.7" y="1168.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">94</text>
 <text x="206.0" y="1179.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#777777">not supported</text>
-<rect x="200.0" y="1185.5" width="672.0" height="10.0" fill="#4f9a6a"/>
-<text x="876.0" y="1190.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">3,472</text>
+<rect x="200.0" y="1185.5" width="670.5" height="10.0" fill="#4f9a6a"/>
+<text x="874.5" y="1190.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">3,393</text>
 <line x1="196.0" y1="1226.0" x2="200.0" y2="1226.0" stroke="#000000" stroke-width="1.0"/>
 <text x="192.0" y="1226.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">lastpoint</text>
-<rect x="200.0" y="1204.5" width="411.1" height="10.0" fill="#1f5fbf"/>
-<text x="615.1" y="1209.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">60</text>
-<rect x="200.0" y="1215.5" width="412.0" height="10.0" fill="#6f9be0"/>
-<text x="616.0" y="1220.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">61</text>
+<rect x="200.0" y="1204.5" width="415.3" height="10.0" fill="#1f5fbf"/>
+<text x="619.3" y="1209.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">64</text>
+<rect x="200.0" y="1215.5" width="416.5" height="10.0" fill="#6f9be0"/>
+<text x="620.5" y="1220.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">65</text>
 <text x="206.0" y="1231.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#777777">not supported</text>
-<rect x="200.0" y="1237.5" width="590.0" height="10.0" fill="#4f9a6a"/>
-<text x="794.0" y="1242.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">969</text>
+<rect x="200.0" y="1237.5" width="587.9" height="10.0" fill="#4f9a6a"/>
+<text x="791.9" y="1242.5" font-size="8" text-anchor="start" dominant-baseline="middle" font-weight="normal" fill="#000000">938</text>
 </svg>

@@ -23,14 +23,14 @@
 <line x1="80.0" y1="90.0" x2="80.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <line x1="80.0" y1="310.0" x2="350.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <text x="30.0" y="200.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000" transform="rotate(-90 30.0 200.0)">rows per second</text>
-<rect x="86.8" y="132.3" width="54.0" height="177.7" fill="#1f5fbf"/>
-<text x="113.8" y="128.3" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">162k</text>
-<rect x="154.2" y="137.5" width="54.0" height="172.5" fill="#6f9be0"/>
-<text x="181.2" y="133.5" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">157k</text>
-<rect x="221.8" y="157.4" width="54.0" height="152.6" fill="#d98c3a"/>
-<text x="248.8" y="153.4" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">139k</text>
-<rect x="289.2" y="283.9" width="54.0" height="26.1" fill="#4f9a6a"/>
-<text x="316.2" y="279.9" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">24k</text>
+<rect x="86.8" y="109.9" width="54.0" height="200.1" fill="#1f5fbf"/>
+<text x="113.8" y="105.9" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">182k</text>
+<rect x="154.2" y="112.7" width="54.0" height="197.3" fill="#6f9be0"/>
+<text x="181.2" y="108.7" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">179k</text>
+<rect x="221.8" y="157.5" width="54.0" height="152.5" fill="#d98c3a"/>
+<text x="248.8" y="153.5" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">139k</text>
+<rect x="289.2" y="283.8" width="54.0" height="26.2" fill="#4f9a6a"/>
+<text x="316.2" y="279.8" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">24k</text>
 <text x="575.0" y="72.0" font-size="11" text-anchor="middle" dominant-baseline="middle" font-weight="bold" fill="#000000">Disk usage (lower is better)</text>
 <line x1="436.0" y1="310.0" x2="440.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <text x="433.0" y="310.0" font-size="10" text-anchor="end" dominant-baseline="middle" font-weight="normal" fill="#000000">0</text>
@@ -49,10 +49,10 @@
 <line x1="440.0" y1="90.0" x2="440.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <line x1="440.0" y1="310.0" x2="710.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <text x="390.0" y="200.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000" transform="rotate(-90 390.0 200.0)">MiB</text>
-<rect x="446.8" y="284.3" width="54.0" height="25.7" fill="#1f5fbf"/>
-<text x="473.8" y="280.3" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">70</text>
-<rect x="514.2" y="283.9" width="54.0" height="26.1" fill="#6f9be0"/>
-<text x="541.2" y="279.9" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">71</text>
+<rect x="446.8" y="292.0" width="54.0" height="18.0" fill="#1f5fbf"/>
+<text x="473.8" y="288.0" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">49</text>
+<rect x="514.2" y="292.1" width="54.0" height="17.9" fill="#6f9be0"/>
+<text x="541.2" y="288.1" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">49</text>
 <rect x="581.8" y="296.1" width="54.0" height="13.9" fill="#d98c3a"/>
 <text x="608.8" y="292.1" font-size="10" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">38</text>
 <rect x="649.2" y="116.3" width="54.0" height="193.7" fill="#4f9a6a"/>
@@ -79,47 +79,47 @@
 <line x1="800.0" y1="90.0" x2="800.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <line x1="800.0" y1="310.0" x2="1140.0" y2="310.0" stroke="#000000" stroke-width="1.0"/>
 <text x="750.0" y="200.0" font-size="10" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000" transform="rotate(-90 750.0 200.0)">median latency, ms (log scale)</text>
-<rect x="809.0" y="218.5" width="16.0" height="91.5" fill="#1f5fbf"/>
-<text x="817.0" y="215.5" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">12</text>
-<rect x="826.0" y="218.8" width="16.0" height="91.2" fill="#6f9be0"/>
-<text x="834.0" y="215.8" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">12</text>
-<rect x="843.0" y="287.3" width="16.0" height="22.7" fill="#d98c3a"/>
-<text x="851.0" y="284.3" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">0.33</text>
-<rect x="860.0" y="269.6" width="16.0" height="40.4" fill="#4f9a6a"/>
-<text x="868.0" y="266.6" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">0.83</text>
+<rect x="809.0" y="219.0" width="16.0" height="91.0" fill="#1f5fbf"/>
+<text x="817.0" y="216.0" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">12</text>
+<rect x="826.0" y="218.9" width="16.0" height="91.1" fill="#6f9be0"/>
+<text x="834.0" y="215.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">12</text>
+<rect x="843.0" y="287.1" width="16.0" height="22.9" fill="#d98c3a"/>
+<text x="851.0" y="284.1" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">0.33</text>
+<rect x="860.0" y="269.3" width="16.0" height="40.7" fill="#4f9a6a"/>
+<text x="868.0" y="266.3" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">0.84</text>
 <text x="842.5" y="324.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">1 field</text>
 <text x="842.5" y="337.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">1 host, 1 hour</text>
 <text x="842.5" y="350.0" font-size="8" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#777777">single-groupby-1-1-1</text>
-<rect x="894.0" y="199.9" width="16.0" height="110.1" fill="#1f5fbf"/>
-<text x="902.0" y="196.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">32</text>
-<rect x="911.0" y="198.4" width="16.0" height="111.6" fill="#6f9be0"/>
-<text x="919.0" y="195.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">34</text>
-<rect x="928.0" y="227.1" width="16.0" height="82.9" fill="#d98c3a"/>
-<text x="936.0" y="224.1" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">7.6</text>
-<rect x="945.0" y="216.8" width="16.0" height="93.2" fill="#4f9a6a"/>
-<text x="953.0" y="213.8" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">13</text>
+<rect x="894.0" y="200.4" width="16.0" height="109.6" fill="#1f5fbf"/>
+<text x="902.0" y="197.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">31</text>
+<rect x="911.0" y="199.4" width="16.0" height="110.6" fill="#6f9be0"/>
+<text x="919.0" y="196.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">33</text>
+<rect x="928.0" y="226.9" width="16.0" height="83.1" fill="#d98c3a"/>
+<text x="936.0" y="223.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">7.7</text>
+<rect x="945.0" y="216.4" width="16.0" height="93.6" fill="#4f9a6a"/>
+<text x="953.0" y="213.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">13</text>
 <text x="927.5" y="324.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">5 fields</text>
 <text x="927.5" y="337.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">1 host, 12 hours</text>
 <text x="927.5" y="350.0" font-size="8" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#777777">single-groupby-5-1-12</text>
-<rect x="979.0" y="191.9" width="16.0" height="118.1" fill="#1f5fbf"/>
-<text x="987.0" y="188.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">48</text>
-<rect x="996.0" y="191.9" width="16.0" height="118.1" fill="#6f9be0"/>
-<text x="1004.0" y="188.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">48</text>
-<rect x="1013.0" y="190.7" width="16.0" height="119.3" fill="#d98c3a"/>
-<text x="1021.0" y="187.7" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">52</text>
-<rect x="1030.0" y="188.1" width="16.0" height="121.9" fill="#4f9a6a"/>
-<text x="1038.0" y="185.1" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">59</text>
+<rect x="979.0" y="193.3" width="16.0" height="116.7" fill="#1f5fbf"/>
+<text x="987.0" y="190.3" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">45</text>
+<rect x="996.0" y="193.4" width="16.0" height="116.6" fill="#6f9be0"/>
+<text x="1004.0" y="190.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">45</text>
+<rect x="1013.0" y="189.9" width="16.0" height="120.1" fill="#d98c3a"/>
+<text x="1021.0" y="186.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">54</text>
+<rect x="1030.0" y="188.2" width="16.0" height="121.8" fill="#4f9a6a"/>
+<text x="1038.0" y="185.2" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">59</text>
 <text x="1012.5" y="324.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">all fields</text>
 <text x="1012.5" y="337.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">8 hosts, 8 hours</text>
 <text x="1012.5" y="350.0" font-size="8" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#777777">cpu-max-all-8</text>
-<rect x="1064.0" y="177.5" width="16.0" height="132.5" fill="#1f5fbf"/>
-<text x="1072.0" y="174.5" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">102</text>
-<rect x="1081.0" y="176.9" width="16.0" height="133.1" fill="#6f9be0"/>
-<text x="1089.0" y="173.9" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">106</text>
-<rect x="1098.0" y="132.4" width="16.0" height="177.6" fill="#d98c3a"/>
-<text x="1106.0" y="129.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">1,087</text>
-<rect x="1115.0" y="113.3" width="16.0" height="196.7" fill="#4f9a6a"/>
-<text x="1123.0" y="110.3" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">2,957</text>
+<rect x="1064.0" y="178.2" width="16.0" height="131.8" fill="#1f5fbf"/>
+<text x="1072.0" y="175.2" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">99</text>
+<rect x="1081.0" y="177.4" width="16.0" height="132.6" fill="#6f9be0"/>
+<text x="1089.0" y="174.4" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">103</text>
+<rect x="1098.0" y="132.1" width="16.0" height="177.9" fill="#d98c3a"/>
+<text x="1106.0" y="129.1" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">1,107</text>
+<rect x="1115.0" y="114.0" width="16.0" height="196.0" fill="#4f9a6a"/>
+<text x="1123.0" y="111.0" font-size="7" text-anchor="middle" dominant-baseline="auto" font-weight="normal" fill="#000000">2,846</text>
 <text x="1097.5" y="324.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">all fields</text>
 <text x="1097.5" y="337.0" font-size="9" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#000000">all hosts, 12 hours</text>
 <text x="1097.5" y="350.0" font-size="8" text-anchor="middle" dominant-baseline="middle" font-weight="normal" fill="#777777">double-groupby-all</text>
