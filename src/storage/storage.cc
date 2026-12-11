@@ -1716,8 +1716,11 @@ db_status_t storage::append_context::ensure_partition(
   std::string sql = "CREATE TABLE " + p.m_table_name + " (";
 
   for (uint32_t c = 0; c < p.m_column_count; ++c) {
-    sql += "c" + std::to_string(c) + " " +
-           schema_data_type_name(schema->m_columns[c].m_data_type) + ", ";
+    sql += 'c';
+    sql += std::to_string(c);
+    sql += ' ';
+    sql += schema_data_type_name(schema->m_columns[c].m_data_type);
+    sql += ", ";
   }
 
   const int64_t end_hour = start_hour + table.m_partition_duration_hours;
