@@ -294,6 +294,44 @@ static void test_fetch_chunks() {
   db_close(database);
 }
 
+/** The second batch starts partway through a chunk and spans two boundaries. */
+static void test_memtable_batch_offsets() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+
+  const uint32_t first = 63;
+  const uint32_t count =
+      first + 2 * static_cast<uint32_t>(duckdb_vector_size());
+  std::vector<ingest_field_t> fields(2 * count);
+  std::vector<ingest_point_t> points(count);
+
+  for (uint32_t i = 0; i < count; ++i) {
+    fields[2 * i] = field_int("id", i);
+    fields[2 * i + 1] = field_double("usage", i * 0.5);
+    points[i] = point(TEST_BASE_TIME_US + i, nullptr, 0, &fields[2 * i],
+                      i % 11 == 0 ? 1 : 2);
+  }
+
+  CHECK(database->write("cpu", 3, points.data(), first).ok());
+  CHECK(database->write("cpu", 3, points.data() + first, count - first).ok());
+
+  const test_query_t result =
+      run_query(*database, "SELECT time, id, usage FROM cpu ORDER BY time");
+  db_close(database);
+
+  REQUIRE(result.m_rows.size() == count);
+  for (uint32_t i = 0; i < count; ++i) {
+    const std::vector<query_value_t> &row = result.m_rows[i];
+    CHECK(!row[0].m_is_null && row[0].m_integer == TEST_BASE_TIME_US + i);
+    CHECK(!row[1].m_is_null && row[1].m_integer == i);
+    CHECK(row[2].m_is_null == (i % 11 == 0));
+    if (!row[2].m_is_null) {
+      CHECK_EQ(row[2].m_double, i * 0.5);
+    }
+  }
+}
+
 /** Queries give the same answers over the memtable, DuckDB, or both. */
 static void test_memtable_and_storage_sources() {
   test_dir_t dir;
@@ -335,6 +373,40 @@ static void test_memtable_and_storage_sources() {
   db_close(database);
 
   return;
+}
+
+/** Missing columns span partial validity words and a full output chunk. */
+static void test_memtable_missing_column_range() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+
+  const uint32_t count = 2 * static_cast<uint32_t>(duckdb_vector_size());
+  const ingest_field_t fields[] = {field_int("id", 1), field_int("cores", 8)};
+  std::vector<ingest_point_t> points(count + 7);
+  for (uint32_t i = 0; i < points.size(); ++i) {
+    points[i] = point(TEST_BASE_TIME_US + i, nullptr, 0, fields, 1);
+  }
+
+  /* The last four missing rows share a validity word with the first
+  non-NULL value, so clearing too many bits would invalidate it. */
+  CHECK(database->write("cpu", 3, points.data(), 3).ok());
+  CHECK(database->write("cpu", 3, points.data() + 3, count).ok());
+  CHECK(database->write("cpu", 3, points.data() + 3 + count, 4).ok());
+  const ingest_point_t last =
+      point(TEST_BASE_TIME_US + points.size(), nullptr, 0, fields, 2);
+  CHECK(database->write("cpu", 3, &last, 1).ok());
+
+  const test_query_t result =
+      run_query(*database, "SELECT cores FROM cpu ORDER BY time");
+  db_close(database);
+
+  REQUIRE(result.m_rows.size() == points.size() + 1);
+  for (size_t i = 0; i < points.size(); ++i) {
+    CHECK(result.m_rows[i][0].m_is_null);
+  }
+  CHECK(!result.m_rows.back()[0].m_is_null);
+  CHECK_EQ(result.m_rows.back()[0].m_integer, 8);
 }
 
 /** Rows written before a column was added read NULL for it, stored or not. */
@@ -1495,8 +1567,10 @@ int main(int argc, char **argv) {
       {"callback_errors/init", [] { test_callback_errors(false); }},
       {"cursor_thread_transfer", test_cursor_thread_transfer},
       {"fetch_chunks", test_fetch_chunks},
+      {"memtable_batch_offsets", test_memtable_batch_offsets},
 
       {"memtable_and_storage_sources", test_memtable_and_storage_sources},
+      {"memtable_missing_column_range", test_memtable_missing_column_range},
       {"columns_added_later", test_columns_added_later},
 
       {"filter_pushdown", test_filter_pushdown},
