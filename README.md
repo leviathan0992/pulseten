@@ -64,7 +64,7 @@ Time-series writes go to the WAL and the memtable, which a background thread flu
 
 ## Performance
 
-PulseTen is compared with Prometheus TSDB and SQLite on the TSBS `cpu-only` use case: 100 hosts reporting ten CPU usage fields every 10 seconds for 3 days, about 2.6 million rows, with every engine pinned to the same two cores of an Intel Celeron J1900. Each engine ingests the data in bulk, then answers queries over one host, a few hosts, and every host. The chart shows four of the 16 TSBS query types, chosen from those every engine answers.
+PulseTen is compared with Prometheus TSDB and SQLite on the TSBS `cpu-only` use case: 100 hosts reporting ten CPU usage fields every 10 seconds for 3 days, about 2.6 million rows, with every engine pinned to the same two physical cores of an Intel Core i7-8750H. Each engine ingests the data in bulk, then answers queries over one host, a few hosts, and every host. The chart shows four of the 16 TSBS query types, chosen from those every engine answers.
 
 ![Ingestion throughput, disk usage and query latency at 100 hosts on two cores](docs/assets/benchmark.svg)
 
