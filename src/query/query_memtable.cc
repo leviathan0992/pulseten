@@ -201,31 +201,6 @@ static void query_memtable_init(duckdb_init_info info) {
   return;
 }
 
-/** Clear [at, at + n) in DuckDB's validity bitmap, preserving adjacent rows. */
-static void query_memtable_set_null_range(uint64_t *validity, idx_t at,
-                                          idx_t n) {
-  uint64_t *word = validity + at / 64;
-  const idx_t offset = at % 64;
-
-  /* First partial word. */
-  if (offset != 0 && n != 0) {
-    const idx_t head = std::min(n, 64 - offset);
-    const uint64_t mask = (uint64_t{1} << head) - 1;
-    *word &= ~(mask << offset);
-    ++word;
-    n -= head;
-  }
-
-  /* Complete words. */
-  word = std::fill_n(word, n / 64, uint64_t{0});
-
-  /* Last partial word. */
-  const idx_t tail = n % 64;
-  if (tail != 0) {
-    *word &= UINT64_MAX << tail;
-  }
-}
-
 /** Copy rows [row, row + n) of a batch column to positions [at, at + n) of an
 output vector. A missing column, or a column id beyond the schema such as the
 row id, gives NULL.
@@ -244,7 +219,7 @@ static void query_memtable_copy_column(const batch_t &b, idx_t col_id,
   /* A batch written before this column was added has no values for it.
   Mark the entire output range [at, at + n) as NULL. */
   if (col_id >= b.m_columns.size()) {
-    query_memtable_set_null_range(validity, at, n);
+    pt_duckdb_set_null_range(validity, at, n);
 
     return;
   }

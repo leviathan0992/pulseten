@@ -1914,7 +1914,7 @@ void storage_chunk::reset() {
   for (size_t i = 0; i < m_vectors.size(); ++i) {
     duckdb_vector v = duckdb_data_chunk_get_vector(m_chunk, i);
 
-    /* Every value starts valid; NULLs are marked one by one. */
+    /* Every value starts valid. */
     duckdb_vector_ensure_validity_writable(v);
 
     m_vectors[i] = v;
@@ -2009,64 +2009,68 @@ void storage_chunk::add_row(const batch_t *batch, uint32_t r) {
   return;
 }
 
-/** Copy dense fixed-width columns in bulk. Sparse rows and older schemas
-use the same validity and conversion rules as isolated rows. */
+/** Copy fixed-width values in bulk and apply their NULL flags separately. */
 void storage_chunk::add_range(const batch_t &batch, uint32_t first,
                               size_t count) {
   ut_ad(count <= remaining() && first + count <= batch.m_row_count);
 
-  bool dense = batch.m_columns.size() >= m_data_types.size();
+  for (size_t k = 0; k < m_data_types.size(); ++k) {
+    if (k >= batch.m_columns.size()) {
+      pt_duckdb_set_null_range(m_validity[k], m_row_count, count);
+      continue;
+    }
 
-  for (size_t k = 0; dense && k < m_data_types.size(); ++k) {
-    const auto begin = batch.m_columns[k].m_nulls.begin() + first;
-    dense =
-        std::none_of(begin, begin + count, [](uint8_t v) { return v != 0; });
-  }
+    const batch_column_t &col = batch.m_columns[k];
+    switch (m_data_types[k]) {
+      case data_type_t::BOOLEAN:
+        std::copy_n(col.m_booleans.data() + first, count,
+                    static_cast<bool *>(m_data[k]) + m_row_count);
 
-  if (UT_LIKELY(dense)) {
-    for (size_t k = 0; k < m_data_types.size(); ++k) {
-      const auto &col = batch.m_columns[k];
+        break;
+      case data_type_t::BIGINT:
+        std::copy_n(col.m_integers.data() + first, count,
+                    static_cast<int64_t *>(m_data[k]) + m_row_count);
 
-      switch (m_data_types[k]) {
-        case data_type_t::BOOLEAN:
-          std::copy_n(col.m_booleans.data() + first, count,
-                      static_cast<bool *>(m_data[k]) + m_row_count);
+        break;
+      case data_type_t::TIMESTAMP:
+        static_assert(sizeof(duckdb_timestamp) == sizeof(int64_t) &&
+                      offsetof(duckdb_timestamp, micros) == 0 &&
+                      std::is_trivially_copyable_v<duckdb_timestamp>);
+        std::memcpy(static_cast<duckdb_timestamp *>(m_data[k]) + m_row_count,
+                    col.m_integers.data() + first,
+                    count * sizeof(duckdb_timestamp));
 
-          break;
-        case data_type_t::BIGINT:
-          std::copy_n(col.m_integers.data() + first, count,
-                      static_cast<int64_t *>(m_data[k]) + m_row_count);
+        break;
+      case data_type_t::DOUBLE:
+        std::copy_n(col.m_doubles.data() + first, count,
+                    static_cast<double *>(m_data[k]) + m_row_count);
 
-          break;
-        case data_type_t::TIMESTAMP:
-          static_assert(sizeof(duckdb_timestamp) == sizeof(int64_t) &&
-                        offsetof(duckdb_timestamp, micros) == 0 &&
-                        std::is_trivially_copyable_v<duckdb_timestamp>);
-          std::memcpy(static_cast<duckdb_timestamp *>(m_data[k]) + m_row_count,
-                      col.m_integers.data() + first,
-                      count * sizeof(duckdb_timestamp));
-
-          break;
-        case data_type_t::DOUBLE:
-          std::copy_n(col.m_doubles.data() + first, count,
-                      static_cast<double *>(m_data[k]) + m_row_count);
-
-          break;
-        case data_type_t::VARCHAR:
-          for (size_t i = 0; i < count; ++i) {
+        break;
+      case data_type_t::VARCHAR:
+        for (size_t i = 0; i < count; ++i) {
+          if (col.m_nulls[first + i]) {
+            duckdb_validity_set_row_invalid(m_validity[k], m_row_count + i);
+          } else {
             set_string(k, m_row_count + i, col, first + i);
           }
+        }
 
-          break;
+        continue;
+    }
+
+    const uint8_t *nulls = col.m_nulls.data() + first;
+    if (memchr(nulls, 1, count) == nullptr) {
+      continue;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      if (nulls[i]) {
+        duckdb_validity_set_row_invalid(m_validity[k], m_row_count + i);
       }
     }
-
-    m_row_count += count;
-  } else {
-    for (size_t i = 0; i < count; ++i) {
-      add_row(&batch, first + i);
-    }
   }
+
+  m_row_count += count;
 
   return;
 }

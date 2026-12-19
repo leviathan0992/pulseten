@@ -11,6 +11,7 @@
 
 #include "pt_duckdb.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -22,6 +23,30 @@
 
 #include "db_schema.h"
 #include "ut.h"
+
+/** Clear [at, at + n) in DuckDB's validity bitmap, preserving adjacent rows. */
+void pt_duckdb_set_null_range(uint64_t *validity, idx_t at, idx_t n) {
+  uint64_t *word = validity + at / 64;
+  const idx_t offset = at % 64;
+
+  /* First partial word. */
+  if (offset != 0 && n != 0) {
+    const idx_t head = std::min(n, 64 - offset);
+    const uint64_t mask = (uint64_t{1} << head) - 1;
+    *word &= ~(mask << offset);
+    ++word;
+    n -= head;
+  }
+
+  /* Complete words. */
+  word = std::fill_n(word, n / 64, uint64_t{0});
+
+  /* Last partial word. */
+  const idx_t tail = n % 64;
+  if (tail != 0) {
+    *word &= UINT64_MAX << tail;
+  }
+}
 
 /** Keep the error category; copy the message before its handle closes. */
 db_status_t pt_duckdb_error(duckdb_error_type type, const char *message) {

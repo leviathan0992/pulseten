@@ -41,6 +41,9 @@ void pt_duckdb_configure_row_groups(duckdb_config handle) noexcept;
 /** Read the effective memory_limit in bytes before publishing the database. */
 uint64_t pt_duckdb_memory_limit_bytes(duckdb_connection conn);
 
+/** Clear [at, at + n) in DuckDB's validity bitmap, preserving adjacent rows. */
+void pt_duckdb_set_null_range(uint64_t *validity, idx_t at, idx_t n);
+
 /** Convert a typed DuckDB failure while retaining its diagnostic.
 @return the internal failure category and owned message */
 db_status_t pt_duckdb_error(duckdb_error_type type, const char *message);

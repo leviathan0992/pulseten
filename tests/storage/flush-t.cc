@@ -94,6 +94,55 @@ static void test_dense_range() {
   return;
 }
 
+/** Flush an older batch and a sparse batch that spans two partitions. */
+static void test_sparse_range() {
+  test_dir_t dir;
+  db *database = nullptr;
+  const db::options_t options = daily_partition_options();
+  REQUIRE(db_open(dir.m_path, &options, &database).ok());
+
+  /* The old batch ends inside a validity word shared with the new batch. */
+  constexpr uint32_t old_rows = 129;
+  constexpr uint32_t n = old_rows + 16;
+  /* Split the new batch into two ranges of eight rows so the second
+  range reads NULL flags starting at row 8. */
+  constexpr int64_t start = UT_DAY_US - (old_rows + 8);
+  ingest_field_t fields[n][3];
+  ingest_point_t points[n];
+  for (uint32_t i = 0; i < n; ++i) {
+    fields[i][0] = field_int("id", i);
+    fields[i][1] = field_double("v", i + 0.5);
+    fields[i][2] = field_str("s", i % 2 ? "x" : "");
+    const uint32_t count = i < old_rows ? 1 : 3 - (i - old_rows) % 3;
+    points[i] = point(start + i, nullptr, 0, fields[i], count);
+  }
+
+  CHECK(database->write("m", 1, points, old_rows).ok());
+  CHECK(database->write("m", 1, points + old_rows, n - old_rows).ok());
+  db::flush_info_t flushed;
+  CHECK(database->flush(flushed).ok());
+  CHECK(flushed.m_writes == 2);
+
+  test_query_t result;
+  CHECK(query_all(*database, "SELECT id, v, s FROM m ORDER BY time", result)
+            .ok());
+  db_close(database);
+
+  REQUIRE(result.m_rows.size() == n);
+  for (uint32_t i = 0; i < n; ++i) {
+    const std::vector<query_value_t> &row = result.m_rows[i];
+    CHECK(!row[0].m_is_null && row[0].m_integer == i);
+    CHECK(row[1].m_is_null == (i < old_rows || (i - old_rows) % 3 == 2));
+    CHECK(row[2].m_is_null == (i < old_rows || (i - old_rows) % 3 != 0));
+    if (!row[1].m_is_null) {
+      CHECK(row[1].m_double == i + 0.5);
+    }
+    if (!row[2].m_is_null) {
+      CHECK(row[2].m_string == (i % 2 ? "x" : ""));
+    }
+  }
+}
+
 /** A flush stores every visible write, and reopening replays only the writes
 after F. */
 static void test_flush_and_reopen() {
@@ -762,6 +811,7 @@ static void test_snapshot_partitions() {
 int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"dense_range", test_dense_range},
+      {"sparse_range", test_sparse_range},
       {"cleanup_failure", test_cleanup_failure},
       {"close_purges_stored_wal", test_close_purges_stored_wal},
       {"flush_and_reopen", test_flush_and_reopen},
