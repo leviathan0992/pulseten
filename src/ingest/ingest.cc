@@ -688,11 +688,20 @@ static void ingest_put_name(std::string &out, const std::string &name) {
   return;
 }
 
+/** Dense fixed-width values already match the WAL on little-endian hosts.
+Skip the NULL scan for batches smaller than one bitmap byte. */
+static bool ingest_can_bulk_copy(data_type_t type, uint32_t n_rows) {
+  return (std::endian::native == std::endian::little && n_rows >= 8 &&
+          type != data_type_t::VARCHAR);
+}
+
 /** Append contiguous fixed-width values in WAL byte order. */
 template <typename T>
 static void ingest_append_values(std::string &out, const T *data,
                                  uint32_t n_rows) {
   out.append(reinterpret_cast<const char *>(data), n_rows * sizeof(T));
+
+  return;
 }
 
 /** Append one column: type, NULL bitmap, non-NULL values.
@@ -703,12 +712,10 @@ static void ingest_put_column(std::string &out, const batch_column_t &col,
 
   ingest_put_u8(out, static_cast<uint8_t>(col.m_data_type));
 
-  /* Dense fixed-width values already match the WAL on little-endian hosts.
-  Skip the NULL scan for batches smaller than one bitmap byte. */
-  if (std::endian::native == std::endian::little && n_rows >= 8 &&
-      col.m_data_type != data_type_t::VARCHAR &&
+  if (ingest_can_bulk_copy(col.m_data_type, n_rows) &&
       memchr(col.m_nulls.data(), 1, n_rows) == nullptr) {
     out.append((n_rows + 7) / 8, static_cast<char>(0xff));
+
     /* Leave unused bits in the last bitmap byte clear. */
     if (n_rows % 8 != 0) {
       out.back() = static_cast<char>((1U << (n_rows % 8)) - 1);
@@ -717,18 +724,24 @@ static void ingest_put_column(std::string &out, const batch_column_t &col,
     switch (col.m_data_type) {
       case data_type_t::BOOLEAN:
         ingest_append_values(out, col.m_booleans.data(), n_rows);
-        return;
+
+        break;
       case data_type_t::BIGINT:
       case data_type_t::TIMESTAMP:
         ingest_append_values(out, col.m_integers.data(), n_rows);
-        return;
+
+        break;
       case data_type_t::DOUBLE:
         ut_a(sizeof(double) == sizeof(uint64_t));
+
         ingest_append_values(out, col.m_doubles.data(), n_rows);
-        return;
+
+        break;
       case data_type_t::VARCHAR:
         ut_error;
     }
+
+    return;
   }
 
   const size_t bitmap = out.size();
@@ -744,26 +757,27 @@ static void ingest_put_column(std::string &out, const batch_column_t &col,
     switch (col.m_data_type) {
       case data_type_t::BOOLEAN:
         ingest_put_u8(out, col.m_booleans[r]);
-        break;
 
+        break;
       case data_type_t::BIGINT:
       case data_type_t::TIMESTAMP:
         ingest_put_u64(out, static_cast<uint64_t>(col.m_integers[r]));
-        break;
 
+        break;
       case data_type_t::DOUBLE: {
         uint64_t bits;
         memcpy(&bits, &col.m_doubles[r], sizeof(bits));
         ingest_put_u64(out, bits);
+
         break;
       }
-
       case data_type_t::VARCHAR: {
         const uint32_t start = col.m_string_offsets[r];
         const uint32_t len = col.m_string_offsets[r + 1] - start;
 
         ingest_put_u32(out, len);
         out.append(col.m_string_data, start, len);
+
         break;
       }
     }
@@ -932,6 +946,18 @@ static bool ingest_validate_data_type(uint8_t type) {
           type <= static_cast<uint8_t>(data_type_t::VARCHAR));
 }
 
+/** Check that every row is valid, excluding the final padding bits. */
+static bool ingest_bitmap_all_valid(const unsigned char *bitmap,
+                                    uint32_t n_rows) {
+  const uint32_t tail = n_rows % 8;
+  if (tail != 0 && bitmap[n_rows / 8] != (1U << tail) - 1) {
+    return (false);
+  }
+
+  return (std::all_of(bitmap, bitmap + n_rows / 8,
+                      [](unsigned char byte) { return byte == 0xff; }));
+}
+
 /** Read one column.
 @param[out]     col  decoded column values, offsets and NULL flags
 @return true if the column was well formed */
@@ -955,6 +981,45 @@ bool ingest_reader::read_column(uint32_t n_rows, batch_column_t &col) {
 
   /* Allocate the column only once the payload carries a full bitmap. */
   col.reset(static_cast<data_type_t>(type), n_rows);
+
+  if (ingest_can_bulk_copy(col.m_data_type, n_rows) &&
+      ingest_bitmap_all_valid(bitmap, n_rows)) {
+    const size_t bytes = col.m_data_type == data_type_t::BOOLEAN
+                             ? n_rows
+                             : n_rows * sizeof(uint64_t);
+    const unsigned char *data = read_bytes(bytes);
+    if (data == nullptr) {
+      return (false);
+    }
+
+    std::fill(col.m_nulls.begin(), col.m_nulls.end(), 0);
+    switch (col.m_data_type) {
+      case data_type_t::BOOLEAN:
+        if (std::any_of(data, data + bytes,
+                        [](unsigned char v) { return v > 1; })) {
+          return (false);
+        }
+
+        memcpy(col.m_booleans.data(), data, bytes);
+
+        break;
+      case data_type_t::BIGINT:
+      case data_type_t::TIMESTAMP:
+        memcpy(col.m_integers.data(), data, bytes);
+
+        break;
+      case data_type_t::DOUBLE:
+        ut_a(sizeof(double) == sizeof(uint64_t));
+
+        memcpy(col.m_doubles.data(), data, bytes);
+
+        break;
+      case data_type_t::VARCHAR:
+        ut_error;
+    }
+
+    return (true);
+  }
 
   for (uint32_t row = 0; row < n_rows; ++row) {
     if (!m_valid) {

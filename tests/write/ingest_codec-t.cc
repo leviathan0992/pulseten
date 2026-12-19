@@ -160,8 +160,8 @@ static void test_round_trip() {
 
   assert_round_trip(grown);
 
-  /* Dense fixed-width columns, a non-NULL VARCHAR and a trailing NULL. */
-  constexpr uint32_t n_rows = 9;
+  /* Dense fixed-width columns, a non-NULL VARCHAR and a NULL in row 9. */
+  constexpr uint32_t n_rows = 16;
   ingest_field_t fields[n_rows][5];
   ingest_point_t rows[n_rows];
   for (uint32_t i = 0; i < n_rows; ++i) {
@@ -170,13 +170,16 @@ static void test_round_trip() {
     fields[i][2] = field_double("d", i == 0 ? -0.0 : i + 0.25);
     fields[i][3] = field_str("s", i % 2 ? "x" : "");
     fields[i][4] = field_int("optional", i);
-    rows[i] = point(TEST_BASE_TIME_US + i, nullptr, 0, fields[i],
-                    i + 1 == n_rows ? 4 : 5);
+    rows[i] =
+        point(TEST_BASE_TIME_US + i, nullptr, 0, fields[i], i == 8 ? 4 : 5);
   }
 
-  ingest_plan_t dense;
-  REQUIRE(plan_for(nullptr, "m", rows, n_rows, dense).ok());
-  assert_round_trip(dense);
+  /* The second bitmap byte is partial at 9 rows and full at 16 rows. */
+  for (uint32_t count : {9U, n_rows}) {
+    ingest_plan_t dense;
+    REQUIRE(plan_for(nullptr, "m", rows, count, dense).ok());
+    assert_round_trip(dense);
+  }
 
   /* Row counts around a byte boundary of the NULL bitmap. */
   const uint32_t counts[] = {1, 7, 8, 9, 16, 17};
@@ -297,6 +300,35 @@ static void test_truncated_and_extended_payloads() {
             .code() == DB_CORRUPTION);
 
   return;
+}
+
+/** A dense BOOLEAN column must be complete and contain only zeroes and ones. */
+static void test_invalid_dense_boolean() {
+  constexpr uint32_t n_rows = 9;
+  ingest_field_t field = field_bool("b", true);
+  ingest_point_t rows[n_rows];
+  for (uint32_t i = 0; i < n_rows; ++i) {
+    rows[i] = point(TEST_BASE_TIME_US + i, nullptr, 0, &field, 1);
+  }
+
+  ingest_plan_t plan;
+  REQUIRE(plan_for(nullptr, "m", rows, n_rows, plan).ok());
+  std::string payload;
+  ingest_encode(plan, payload);
+  REQUIRE(payload.ends_with(std::string(n_rows, '\x01')));
+
+  ingest_plan_t decoded;
+  const unsigned char *data =
+      reinterpret_cast<const unsigned char *>(payload.data());
+  CHECK(ingest_decode(data, payload.size() - 1, decoded).code() ==
+        DB_CORRUPTION);
+
+  const size_t start = payload.size() - n_rows;
+  for (uint32_t row : {0U, n_rows / 2, n_rows - 1}) {
+    payload[start + row] = '\x02';
+    CHECK(ingest_decode(data, payload.size(), decoded).code() == DB_CORRUPTION);
+    payload[start + row] = '\x01';
+  }
 }
 
 /** Recovery rejects malformed UTF-8 even when the string length is valid. */
@@ -450,6 +482,7 @@ int main(int argc, char **argv) {
       {"column_prefix_header", test_column_prefix_header},
       {"truncated_and_extended_payloads", test_truncated_and_extended_payloads},
       {"payload_bit_flips", test_payload_bit_flips},
+      {"invalid_dense_boolean", test_invalid_dense_boolean},
       {"invalid_string_value", test_invalid_string_value},
       {"inconsistent_header", test_inconsistent_header},
 #ifdef PT_DEBUG
