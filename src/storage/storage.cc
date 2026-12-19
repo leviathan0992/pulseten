@@ -99,18 +99,18 @@ std::string storage_partition_name(uint64_t table_id, int64_t start_hour) {
   return (name + "p" + std::to_string(start_hour));
 }
 
+/** Divide by a positive width, rounding down even for times before 1970. */
+static int64_t storage_floor_div(int64_t value, int64_t width) {
+  ut_ad(width > 0);
+
+  return (value / width - (value % width < 0));
+}
+
 /** Align a UTC hour to the start of its partition. */
 int64_t storage_partition_start_hour(int64_t hour,
                                      uint32_t partition_duration_hours) {
-  ut_ad(partition_duration_hours > 0);
-
-  /* Round toward the earlier partition, also before 1970. */
-  int64_t n = hour / partition_duration_hours;
-  if (hour % partition_duration_hours < 0) {
-    n--;
-  }
-
-  return (n * partition_duration_hours);
+  return (storage_floor_div(hour, partition_duration_hours) *
+          partition_duration_hours);
 }
 
 /** Recognize a partition name that the storage writer could have generated. */
@@ -1803,13 +1803,22 @@ db_status_t storage::append_context::prepare_batch_append(
 
   /* Group the rows by partition, keeping their order. */
   std::map<int64_t, std::vector<uint32_t>> parts;
-  const batch_column_t &time_col = w.m_batch->m_columns[0];
+  const std::vector<int64_t> &times = w.m_batch->m_columns[0].m_integers;
+  const uint32_t n_rows = w.m_batch->m_row_count;
+  const uint32_t hours = table->m_partition_duration_hours;
+  const int64_t width_us = hours * UT_HOUR_US;
 
-  for (uint32_t r = 0; r < w.m_batch->m_row_count; ++r) {
-    const int64_t hour = ut_utc_hour(time_col.m_integers[r]);
+  uint32_t r = 0;
+  while (r < n_rows) {
+    const int64_t partition = storage_floor_div(times[r], width_us);
+    const int64_t start_us = partition * width_us;
+    const int64_t end_us = start_us + width_us;
+    std::vector<uint32_t> &rows = parts[partition * hours];
 
-    parts[storage_partition_start_hour(hour, table->m_partition_duration_hours)]
-        .push_back(r);
+    /* Consecutive rows in the same partition share one lookup. */
+    do {
+      rows.push_back(r++);
+    } while (r < n_rows && times[r] >= start_us && times[r] < end_us);
   }
 
   std::map<int64_t, std::vector<uint32_t>>::iterator it;

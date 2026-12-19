@@ -810,6 +810,38 @@ static void test_day_partitions() {
   return;
 }
 
+/** Revisit partitions out of order and preserve input order within each. */
+static void test_out_of_order_partitions() {
+  test_dir_t dir;
+  storage *st = nullptr;
+  REQUIRE(storage::open(dir.m_path, 7, &st).ok());
+
+  constexpr int64_t width = 7 * UT_HOUR_US;
+  const int64_t times[] = {width - 1, 0,         width,  -1, -width + 1,
+                           0,         width + 1, -width, 1};
+  constexpr uint32_t n = sizeof(times) / sizeof(times[0]);
+  ingest_field_t fields[n];
+  ingest_point_t points[n];
+  for (uint32_t i = 0; i < n; ++i) {
+    fields[i] = field_int("id", i);
+    points[i] = point(times[i], nullptr, 0, &fields[i], 1);
+  }
+
+  test_catalog_t cat;
+  storage_write_t w = prepare_catalog_write(cat, "m", points, n);
+  CHECK(test_storage_append(*st, 0, &w, 1).ok());
+  CHECK(query_int(*st,
+                  "SELECT (list(c1 ORDER BY rowid) = [3,4,7])::BIGINT "
+                  "FROM _pt_t1_n7") == 1);
+  CHECK(query_int(*st,
+                  "SELECT (list(c1 ORDER BY rowid) = [0,1,5,8])::BIGINT "
+                  "FROM _pt_t1_p0") == 1);
+  CHECK(query_int(*st,
+                  "SELECT (list(c1 ORDER BY rowid) = [2,6])::BIGINT "
+                  "FROM _pt_t1_p7") == 1);
+  storage::destroy(st);
+}
+
 /** Broken append contracts abort before changing the stored state. */
 static void test_append_invariants() {
   test_dir_t dir;
@@ -1564,6 +1596,7 @@ int main(int argc, char **argv) {
 
       {"flush_and_reload", test_flush_and_reload},
       {"day_partitions", test_day_partitions},
+      {"out_of_order_partitions", test_out_of_order_partitions},
       {"append_invariants", test_append_invariants},
       {"snapshot_catalog", test_snapshot_catalog},
 
