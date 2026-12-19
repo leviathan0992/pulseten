@@ -17,6 +17,7 @@
 #include "ingest.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -687,6 +688,13 @@ static void ingest_put_name(std::string &out, const std::string &name) {
   return;
 }
 
+/** Append contiguous fixed-width values in WAL byte order. */
+template <typename T>
+static void ingest_append_values(std::string &out, const T *data,
+                                 uint32_t n_rows) {
+  out.append(reinterpret_cast<const char *>(data), n_rows * sizeof(T));
+}
+
 /** Append one column: type, NULL bitmap, non-NULL values.
 @param[in]  col  column values and NULL flags */
 static void ingest_put_column(std::string &out, const batch_column_t &col,
@@ -694,6 +702,34 @@ static void ingest_put_column(std::string &out, const batch_column_t &col,
   ut_ad(col.validate(n_rows));
 
   ingest_put_u8(out, static_cast<uint8_t>(col.m_data_type));
+
+  /* Dense fixed-width values already match the WAL on little-endian hosts.
+  Skip the NULL scan for batches smaller than one bitmap byte. */
+  if (std::endian::native == std::endian::little && n_rows >= 8 &&
+      col.m_data_type != data_type_t::VARCHAR &&
+      memchr(col.m_nulls.data(), 1, n_rows) == nullptr) {
+    out.append((n_rows + 7) / 8, static_cast<char>(0xff));
+    /* Leave unused bits in the last bitmap byte clear. */
+    if (n_rows % 8 != 0) {
+      out.back() = static_cast<char>((1U << (n_rows % 8)) - 1);
+    }
+
+    switch (col.m_data_type) {
+      case data_type_t::BOOLEAN:
+        ingest_append_values(out, col.m_booleans.data(), n_rows);
+        return;
+      case data_type_t::BIGINT:
+      case data_type_t::TIMESTAMP:
+        ingest_append_values(out, col.m_integers.data(), n_rows);
+        return;
+      case data_type_t::DOUBLE:
+        ut_a(sizeof(double) == sizeof(uint64_t));
+        ingest_append_values(out, col.m_doubles.data(), n_rows);
+        return;
+      case data_type_t::VARCHAR:
+        ut_error;
+    }
+  }
 
   const size_t bitmap = out.size();
   out.append((n_rows + 7) / 8, '\0');

@@ -160,6 +160,24 @@ static void test_round_trip() {
 
   assert_round_trip(grown);
 
+  /* Dense fixed-width columns, a non-NULL VARCHAR and a trailing NULL. */
+  constexpr uint32_t n_rows = 9;
+  ingest_field_t fields[n_rows][5];
+  ingest_point_t rows[n_rows];
+  for (uint32_t i = 0; i < n_rows; ++i) {
+    fields[i][0] = field_bool("b", i % 3 == 0);
+    fields[i][1] = field_int("n", static_cast<int64_t>(i) - 4);
+    fields[i][2] = field_double("d", i == 0 ? -0.0 : i + 0.25);
+    fields[i][3] = field_str("s", i % 2 ? "x" : "");
+    fields[i][4] = field_int("optional", i);
+    rows[i] = point(TEST_BASE_TIME_US + i, nullptr, 0, fields[i],
+                    i + 1 == n_rows ? 4 : 5);
+  }
+
+  ingest_plan_t dense;
+  REQUIRE(plan_for(nullptr, "m", rows, n_rows, dense).ok());
+  assert_round_trip(dense);
+
   /* Row counts around a byte boundary of the NULL bitmap. */
   const uint32_t counts[] = {1, 7, 8, 9, 16, 17};
 
