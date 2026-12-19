@@ -143,6 +143,56 @@ static void test_sparse_range() {
   }
 }
 
+/** Reuse a chunk across missing columns, a dense chunk and new NULLs. */
+static void test_chunk_validity() {
+  test_dir_t dir;
+  db *database = nullptr;
+  REQUIRE(db_open(dir.m_path, deferred_flush_options(), &database).ok());
+
+  constexpr uint32_t old_rows = 8;
+  const uint32_t last = 2 * static_cast<uint32_t>(duckdb_vector_size());
+  const uint32_t n = last + 9;
+  std::vector<ingest_field_t> fields(3 * n);
+  std::vector<ingest_point_t> points(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    ingest_field_t *f = &fields[3 * i];
+    f[0] = field_int("id", i);
+    f[1] = field_double("v", i + 0.5);
+    f[2] = field_str("s", "x");
+    points[i] = point(i, nullptr, 0, f, i < old_rows ? 1 : 3);
+  }
+  points[last].m_field_count = 2;
+  points[last + 4].m_field_count = 1;
+
+  /* Fill the last chunk with one row followed by a range of eight. */
+  CHECK(database->write("m", 1, points.data(), old_rows).ok());
+  CHECK(database->write("m", 1, points.data() + old_rows, last + 1 - old_rows)
+            .ok());
+  CHECK(database->write("m", 1, points.data() + last + 1, 8).ok());
+  db::flush_info_t flushed;
+  CHECK(database->flush(flushed).ok());
+  CHECK(flushed.m_writes == 3);
+
+  test_query_t result;
+  CHECK(query_all(*database, "SELECT id, v, s FROM m ORDER BY time", result)
+            .ok());
+  db_close(database);
+
+  REQUIRE(result.m_rows.size() == n);
+  for (uint32_t i = 0; i < n; ++i) {
+    const std::vector<query_value_t> &row = result.m_rows[i];
+    CHECK(!row[0].m_is_null && row[0].m_integer == i);
+    CHECK(row[1].m_is_null == (i < old_rows || i == last + 4));
+    CHECK(row[2].m_is_null == (i < old_rows || i == last || i == last + 4));
+    if (!row[1].m_is_null) {
+      CHECK(row[1].m_double == i + 0.5);
+    }
+    if (!row[2].m_is_null) {
+      CHECK(row[2].m_string == "x");
+    }
+  }
+}
+
 /** A flush stores every visible write, and reopening replays only the writes
 after F. */
 static void test_flush_and_reopen() {
@@ -812,6 +862,7 @@ int main(int argc, char **argv) {
   static const test_case_t cases[] = {
       {"dense_range", test_dense_range},
       {"sparse_range", test_sparse_range},
+      {"chunk_validity", test_chunk_validity},
       {"cleanup_failure", test_cleanup_failure},
       {"close_purges_stored_wal", test_close_purges_stored_wal},
       {"flush_and_reopen", test_flush_and_reopen},

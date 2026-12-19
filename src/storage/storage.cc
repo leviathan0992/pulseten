@@ -1880,6 +1880,16 @@ class storage_chunk final : private ut_noncopyable {
   bool full() const { return (m_row_count == m_row_capacity); }
 
  private:
+  /** Allocate on the first NULL so DuckDB can skip checks for dense columns. */
+  uint64_t *validity(size_t k) {
+    if (m_validity[k] == nullptr) {
+      duckdb_vector_ensure_validity_writable(m_vectors[k]);
+      m_validity[k] = duckdb_vector_get_validity(m_vectors[k]);
+    }
+
+    return (m_validity[k]);
+  }
+
   /** Assign one packed string to a DuckDB vector. */
   void set_string(size_t column, idx_t dest, const batch_column_t &values,
                   size_t row) {
@@ -1923,12 +1933,9 @@ void storage_chunk::reset() {
   for (size_t i = 0; i < m_vectors.size(); ++i) {
     duckdb_vector v = duckdb_data_chunk_get_vector(m_chunk, i);
 
-    /* Every value starts valid. */
-    duckdb_vector_ensure_validity_writable(v);
-
     m_vectors[i] = v;
     m_data[i] = duckdb_vector_get_data(v);
-    m_validity[i] = duckdb_vector_get_validity(v);
+    m_validity[i] = nullptr;
   }
 
   m_row_count = 0;
@@ -1982,7 +1989,7 @@ void storage_chunk::add_row(const batch_t *batch, uint32_t r) {
   for (size_t k = 0; k < m_data_types.size(); ++k) {
     /* An older batch lacks the columns added after it. */
     if (k >= batch->m_columns.size() || batch->m_columns[k].m_nulls[r]) {
-      duckdb_validity_set_row_invalid(m_validity[k], i);
+      duckdb_validity_set_row_invalid(validity(k), i);
       continue;
     }
 
@@ -2025,7 +2032,7 @@ void storage_chunk::add_range(const batch_t &batch, uint32_t first,
 
   for (size_t k = 0; k < m_data_types.size(); ++k) {
     if (k >= batch.m_columns.size()) {
-      pt_duckdb_set_null_range(m_validity[k], m_row_count, count);
+      pt_duckdb_set_null_range(validity(k), m_row_count, count);
       continue;
     }
 
@@ -2058,7 +2065,7 @@ void storage_chunk::add_range(const batch_t &batch, uint32_t first,
       case data_type_t::VARCHAR:
         for (size_t i = 0; i < count; ++i) {
           if (col.m_nulls[first + i]) {
-            duckdb_validity_set_row_invalid(m_validity[k], m_row_count + i);
+            duckdb_validity_set_row_invalid(validity(k), m_row_count + i);
           } else {
             set_string(k, m_row_count + i, col, first + i);
           }
@@ -2072,9 +2079,10 @@ void storage_chunk::add_range(const batch_t &batch, uint32_t first,
       continue;
     }
 
+    uint64_t *mask = validity(k);
     for (size_t i = 0; i < count; ++i) {
       if (nulls[i]) {
-        duckdb_validity_set_row_invalid(m_validity[k], m_row_count + i);
+        duckdb_validity_set_row_invalid(mask, m_row_count + i);
       }
     }
   }
